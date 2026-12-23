@@ -1,5 +1,11 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from '../../tests/browser/test';
 import { pages } from '../src/content';
+
+declare global {
+  interface Window {
+    demoMedia: HTMLMediaElement;
+  }
+}
 
 test('every route has crawlable HTML and unique metadata before JavaScript', async ({ browser, request }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
@@ -17,7 +23,7 @@ test('every route has crawlable HTML and unique metadata before JavaScript', asy
     titles.add(await page.title());
   }
   expect(titles.size).toBe(pages.length);
-  for (const asset of ['/robots.txt', '/sitemap.xml', '/llms.txt', '/docs.md', '/social.png', '/favicon.svg', '/apple-touch-icon.png', '/source/Stage.tsx', '/source/sculpture.ts']) {
+  for (const asset of ['/robots.txt', '/sitemap.xml', '/llms.txt', '/docs.md', '/ab-1.webp', '/social.png', '/favicon.svg', '/apple-touch-icon.png', '/source/Stage.tsx', '/source/sculpture.ts']) {
     const response = await request.get(asset);
     expect(response.ok(), asset).toBeTruthy();
     expect((await response.body()).length).toBeGreaterThan(30);
@@ -42,7 +48,7 @@ test('the AB-1 plays, pauses, resumes and keeps playing across tracks', async ({
   await page.addInitScript(() => {
     const original = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
-      Object.assign(window, { demoMedia: this });
+      window.demoMedia = this;
       return original.call(this);
     };
   });
@@ -52,11 +58,11 @@ test('the AB-1 plays, pauses, resumes and keeps playing across tracks', async ({
   await play.click();
   await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
   await expect.poll(async () => Number(await page.locator('.ab-readouts dd').first().textContent())).toBeGreaterThan(0);
-  await page.waitForTimeout(1200);
+  await expect.poll(() => page.evaluate(() => window.demoMedia.currentTime)).toBeGreaterThan(0.5);
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
-  const time = await page.evaluate(() => (window as Window & { demoMedia: HTMLMediaElement }).demoMedia.currentTime);
+  const time = await page.evaluate(() => window.demoMedia.currentTime);
   await page.getByRole('button', { name: 'Play', exact: true }).click();
-  const resumed = await page.evaluate(() => (window as Window & { demoMedia: HTMLMediaElement }).demoMedia.currentTime);
+  const resumed = await page.evaluate(() => window.demoMedia.currentTime);
   expect(resumed).toBeGreaterThanOrEqual(time);
   await page.getByRole('button', { name: 'Next track' }).click();
   await expect(page.locator('.ab-track')).toContainText('Drive');

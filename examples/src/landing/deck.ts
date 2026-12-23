@@ -101,7 +101,7 @@ export function useDeck() {
   const [xHigh, setXHigh] = useState<number>(crossovers.high.initial);
   const [sampleRate, setSampleRate] = useState(48000);
   const [reduced, setReduced] = useState(false);
-  const { loadTrack, setAnalyserConfig, setBandRanges, getSampleRate } = audio;
+  const { loadTrack, play, pause, enableMic, disableMic, setAnalyserConfig, setBandRanges, getSampleRate } = audio;
   const live = input === 'Mic' ? audio.micActive : audio.isPlaying;
   const nyquist = sampleRate / 2;
   const bins = resolutions[resolution] / 2;
@@ -120,18 +120,17 @@ export function useDeck() {
 
   useEffect(() => {
     let current = true;
-    const resume = resumeAfterLoad.current;
-    resumeAfterLoad.current = false;
     setLoading(true);
     setError('');
     loadTrack(tracks[track].url)
       .then(async () => {
         if (!current) return;
         setSampleRate(getSampleRate() ?? 48000);
-        if (resume) {
+        if (resumeAfterLoad.current) {
+          resumeAfterLoad.current = false;
           // A browser may refuse to start without a fresh gesture; the deck
           // then just waits on the cued track and Play works as usual.
-          await audio.play().catch(() => {});
+          await play().catch(() => {});
         }
       })
       .catch(() => current && setError('Track failed to load'))
@@ -139,8 +138,7 @@ export function useDeck() {
     return () => {
       current = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [track, loadTrack, getSampleRate]);
+  }, [track, loadTrack, getSampleRate, play]);
 
   // Both sources share the panel's settings, so switching input keeps them.
   useEffect(() => {
@@ -160,23 +158,23 @@ export function useDeck() {
     async (next: Input) => {
       setInputState(next);
       setError('');
-      if (next === 'Mic') {
-        audio.pause();
-        if (!audio.micActive) {
-          try {
-            await audio.toggleMic();
-            setSampleRate(getSampleRate() ?? 48000);
-          } catch {
-            // Back to Line, keeping the reason on the deck's display.
-            setInputState('Line');
-            setError('Microphone blocked');
-          }
-        }
-      } else if (audio.micActive) {
-        await audio.toggleMic();
+      if (next === 'Line') {
+        // A permission request can still be pending while micActive is false.
+        disableMic();
+        return;
+      }
+
+      resumeAfterLoad.current = false;
+      pause();
+      try {
+        await enableMic();
+        setSampleRate(getSampleRate() ?? 48000);
+      } catch {
+        setInputState('Line');
+        setError('Microphone blocked');
       }
     },
-    [audio, getSampleRate],
+    [disableMic, enableMic, getSampleRate, pause],
   );
 
   const togglePlay = useCallback(async () => {

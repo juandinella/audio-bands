@@ -131,10 +131,15 @@ export function Prose() {
           and releases it on unmount. The root and <code>/core</code> exports do not require React.
         </p>
         <p>
-          The hook exposes <code>loadTrack</code> instead of <code>load</code>, and <code>toggleMic</code> instead of
-          separate microphone methods. It returns <code>isPlaying</code>, <code>hasTrack</code>, <code>micActive</code>{' '}
+          The hook calls the track loader <code>loadTrack</code>. Use <code>toggleMic()</code> for an on/off button.
+          The hook returns <code>isPlaying</code>, <code>hasTrack</code>, <code>micActive</code>{' '}
           and separate <code>loadError</code>, <code>playbackError</code> and <code>micError</code>. Your effect still owns
           its animation loop.
+        </p>
+        <p>
+          <span className="d-since">New in 0.9</span> The hook also exposes <code>enableMic()</code> and{' '}
+          <code>disableMic()</code>. When switching away from the microphone, call <code>disableMic()</code> even if
+          permission is still pending. If the browser grants access later, the library stops the stream immediately.
         </p>
         <p>
           Changing the <code>music</code>, <code>mic</code>, <code>bandRanges</code> or <code>customBands</code> options
@@ -162,7 +167,8 @@ export function Prose() {
         <Heading id="microphone" />
         <p>
           Call <code>enableMic()</code> from a click. The browser asks for permission; HTTPS or localhost is required. The
-          microphone is never connected to the speakers.
+          microphone is never connected to the speakers. If the browser ends the active track, <code>micActive</code>{' '}
+          returns to <code>false</code> and <code>onMicStop</code> runs once. You can request access again.
         </p>
         <Code label="mic.js">{micCode}</Code>
         <p>
@@ -179,6 +185,11 @@ export function Prose() {
           previous settings.
         </p>
         <Code label="Adjusting while it plays">{liveCode}</Code>
+        <p>
+          <span className="d-since">New in 0.9</span> If a meter stays near 1, raise <code>maxDecibels</code> to give
+          louder peaks more room. The analyser maps <code>minDecibels</code> to 0 and <code>maxDecibels</code> to 255.
+          This changes FFT bytes and band readings. The waveform and playback volume stay the same.
+        </p>
         <p>
           Ranges are shares of the spectrum from 0 Hz to half the sample rate, in equal-width bins. A share times{' '}
           <code>getSampleRate() / 2</code> gives Hz; each edge snaps to a whole bin, so more bins give finer edges. A new{' '}
@@ -197,7 +208,8 @@ export function Prose() {
         <p>
           Create an instance with <code>new AudioBands(options?)</code>. Reading methods take <code>'music'</code> (the
           default) or <code>'mic'</code>. Async methods reject with an <code>AudioBandsError</code>; catch them even when
-          you use callbacks.
+          you use callbacks. An interrupted <code>play()</code> can reject without setting <code>playbackError</code>{' '}
+          or pausing a newer play.
         </p>
         <div className="d-table">
           <table>

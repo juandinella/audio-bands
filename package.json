@@ -1,12 +1,16 @@
 {
   "name": "@juandinella/audio-bands",
-  "version": "0.8.0",
-  "description": "Headless browser audio analysis. Get bass/mid/high bands from music or mic, with an optional React hook.",
+  "version": "0.9.0",
+  "description": "Read frequency bands, FFT bins and waveforms from music or microphone input in the browser. Web Audio API with an optional React hook.",
   "keywords": [
     "react",
     "hook",
     "audio",
     "web-audio",
+    "fft",
+    "waveform",
+    "microphone",
+    "audio-analysis",
     "frequency",
     "visualizer",
     "headless",
@@ -19,7 +23,7 @@
     "type": "git",
     "url": "https://github.com/juandinella/audio-bands"
   },
-  "homepage": "https://github.com/juandinella/audio-bands#readme",
+  "homepage": "https://audio-bands.juandinella.com/",
   "bugs": {
     "url": "https://github.com/juandinella/audio-bands/issues"
   },
@@ -50,6 +54,7 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json",
     "test": "npm run build && vitest run tests/package.test.ts tests/core.test.ts tests/react.test.ts",
     "test:browser": "npm run build && playwright test",
     "test:browser:serve": "vite --config tests/browser/vite.config.ts --host 127.0.0.1 --port 4173",
@@ -68,11 +73,13 @@
     "esbuild": "^0.28.1"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.1",
     "@testing-library/react": "^16.3.2",
-    "@types/react": "^19.3.3",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.2.0",
+    "esbuild": "^0.28.1",
     "jsdom": "^27.0.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

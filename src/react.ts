@@ -31,6 +31,8 @@ export type UseAudioBandsReturn = {
   getDuration: () => number | null;
   getCurrentTime: () => number | null;
   togglePlayPause: () => Promise<void>;
+  enableMic: () => Promise<void>;
+  disableMic: () => void;
   toggleMic: () => Promise<void>;
   snapshot: (source?: AudioSource) => AudioBandsSnapshot;
   getBands: (source?: AudioSource) => Bands;
@@ -212,6 +214,9 @@ export function useAudioBands(options: AudioBandsOptions = {}): UseAudioBandsRet
     await getOrCreateInstance().togglePlayPause();
   }, []);
 
+  const enableMic = useCallback(() => getOrCreateInstance().enableMic(), []);
+  const disableMic = useCallback(() => getOrCreateInstance().disableMic(), []);
+
   const toggleMic = useCallback(async () => {
     const current = getOrCreateInstance();
     if (current.getState().micActive) {
@@ -278,6 +283,8 @@ export function useAudioBands(options: AudioBandsOptions = {}): UseAudioBandsRet
     getDuration,
     getCurrentTime,
     togglePlayPause,
+    enableMic,
+    disableMic,
     toggleMic,
     snapshot,
     getBands,

@@ -28,7 +28,7 @@ export function BasicReactExample() {
     setIsLoading(true);
     setError('');
     try {
-      await loadTrack('/audio/gymnopedie-1.ogg');
+      await loadTrack('/audio/i-dunno.m4a');
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
     } finally {

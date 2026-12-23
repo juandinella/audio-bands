@@ -14,10 +14,12 @@ import type {
 const DEFAULT_MUSIC_ANALYSER: Required<AudioAnalyserConfig> = {
   fftSize: 1024,
   smoothingTimeConstant: 0.7,
+  minDecibels: -100,
+  maxDecibels: -30,
 };
 
 const DEFAULT_MIC_ANALYSER: Required<AudioAnalyserConfig> = {
-  fftSize: 1024,
+  ...DEFAULT_MUSIC_ANALYSER,
   smoothingTimeConstant: 0.8,
 };
 
@@ -57,6 +59,11 @@ function isPowerOfTwo(value: number): boolean {
   return (value & (value - 1)) === 0;
 }
 
+function resumeIfNeeded(ctx: AudioContext) {
+  // WebKit can start in "interrupted" even before the first user gesture.
+  if (ctx.state === 'suspended' || ctx.state === 'interrupted') return ctx.resume();
+}
+
 function normalizeAnalyserConfig(
   config: AudioAnalyserConfig | undefined,
   fallback: Required<AudioAnalyserConfig>,
@@ -90,7 +97,30 @@ function normalizeAnalyserConfig(
     );
   }
 
-  return { fftSize, smoothingTimeConstant };
+  // AnalyserNode compares float32 values. Two distinct JS numbers can round to the same limit.
+  const min = config?.minDecibels ?? fallback.minDecibels;
+  const max = config?.maxDecibels ?? fallback.maxDecibels;
+  const minDecibels = typeof min === 'number' ? Math.fround(min) : NaN;
+  const maxDecibels = typeof max === 'number' ? Math.fround(max) : NaN;
+  if (!Number.isFinite(minDecibels) || !Number.isFinite(maxDecibels) || minDecibels >= maxDecibels) {
+    throw new AudioBandsError(
+      'config',
+      'invalid_config',
+      'Decibel limits must be finite and satisfy minDecibels < maxDecibels',
+    );
+  }
+  return { fftSize, smoothingTimeConstant, minDecibels, maxDecibels };
+}
+
+function applyDecibels(analyser: AnalyserNode, { minDecibels, maxDecibels }: Required<AudioAnalyserConfig>) {
+  // Each setter validates against the other bound, even when replacing both.
+  if (minDecibels >= analyser.maxDecibels) {
+    analyser.maxDecibels = maxDecibels;
+    analyser.minDecibels = minDecibels;
+  } else {
+    analyser.minDecibels = minDecibels;
+    analyser.maxDecibels = maxDecibels;
+  }
 }
 
 function normalizeRange(name: string, normalized: BandRange): BandRange {
@@ -226,6 +256,7 @@ export class AudioBands {
   private micStream: MediaStream | null = null;
   private pendingMic: Promise<void> | null = null;
   private micRequestId = 0;
+  private playRequestId = 0;
   private musicEventCleanup: (() => void) | null = null;
   private pendingLoadCleanup: (() => void) | null = null;
   private pendingLoadReject: ((error: AudioBandsError) => void) | null = null;
@@ -282,10 +313,11 @@ export class AudioBands {
   setAnalyserConfig(source: AudioSource, config: AudioAnalyserConfig): void {
     const mic = source === 'mic';
     const next = normalizeAnalyserConfig(config, mic ? this.micConfig : this.musicConfig);
+    const analyser = mic ? this.micAnalyser : this.musicAnalyser;
+    if (analyser) applyDecibels(analyser, next);
     if (mic) this.micConfig = next;
     else this.musicConfig = next;
 
-    const analyser = mic ? this.micAnalyser : this.musicAnalyser;
     if (!analyser) return;
 
     analyser.smoothingTimeConstant = next.smoothingTimeConstant;
@@ -383,16 +415,18 @@ export class AudioBands {
     const audio = this.audioEl;
     if (!audio) return;
 
+    // A pause or another play can supersede this request on the same element.
+    const requestId = ++this.playRequestId;
     try {
       const ctx = this.ensureCtx();
       await Promise.all([
         audio.play(),
-        ctx.state === 'suspended' ? ctx.resume() : Promise.resolve(),
+        resumeIfNeeded(ctx),
       ]);
-      if (this.audioEl !== audio) return;
+      if (requestId !== this.playRequestId) return;
       this.setState({ playbackError: null });
     } catch (error) {
-      if (this.audioEl !== audio) {
+      if (requestId !== this.playRequestId) {
         throw error instanceof AudioBandsError
           ? error
           : new AudioBandsError('playback', 'playback_error', 'Failed to play audio track', error);
@@ -403,6 +437,7 @@ export class AudioBands {
   }
 
   pause(): void {
+    ++this.playRequestId;
     const audio = this.audioEl;
     if (!audio || audio.paused) return;
 
@@ -481,10 +516,15 @@ export class AudioBands {
             stream.getTracks().forEach((track) => track.stop());
           } else {
             this.micStream = stream;
+            // Permission can be revoked while resume() is still pending.
+            for (const track of stream.getTracks()) {
+              if (track.readyState === 'ended') throw new Error('Microphone track already ended');
+              track.addEventListener('ended', this.handleMicEnded);
+            }
           }
           return stream;
         }),
-        ctx.state === 'suspended' ? ctx.resume() : Promise.resolve(),
+        resumeIfNeeded(ctx),
       ]);
 
       if (requestId !== this.micRequestId || this.destroyed) return;
@@ -511,11 +551,16 @@ export class AudioBands {
     }
   }
 
+  private readonly handleMicEnded = () => this.disableMic();
+
   disableMic(): void {
     ++this.micRequestId;
     this.pendingMic = null;
     const hadMic = this.state.micActive;
-    this.micStream?.getTracks().forEach((track) => track.stop());
+    this.micStream?.getTracks().forEach((track) => {
+      track.removeEventListener('ended', this.handleMicEnded);
+      track.stop();
+    });
     this.micStream = null;
 
     try {
@@ -646,6 +691,7 @@ export class AudioBands {
     const analyser = ctx.createAnalyser();
     analyser.fftSize = config.fftSize;
     analyser.smoothingTimeConstant = config.smoothingTimeConstant;
+    applyDecibels(analyser, config);
     return analyser;
   }
 
@@ -740,6 +786,7 @@ export class AudioBands {
   }
 
   private teardownMusic(): void {
+    ++this.playRequestId;
     this.musicEventCleanup?.();
     if (this.pendingLoadReject) {
       const reject = this.pendingLoadReject;

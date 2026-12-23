@@ -4,27 +4,17 @@ import { StrictMode, createElement } from 'react';
 import type { ReactNode } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { AudioBandsError } from '../src/errors';
+import type { AudioBandsState } from '../src/types';
 
 vi.mock('../src/core', () => {
-  class MockAudioBandsError extends Error {
-    kind: string;
-    code: string;
-
-    constructor(kind: string, code: string, message: string) {
-      super(message);
-      this.name = 'AudioBandsError';
-      this.kind = kind;
-      this.code = code;
-    }
-  }
-
   class MockAudioBands {
     static instances: MockAudioBands[] = [];
-    static nextPlayError: MockAudioBandsError | null = null;
+    static nextPlayError: AudioBandsError | null = null;
 
     readonly options: any;
     destroyed = false;
-    readonly state = {
+    readonly state: AudioBandsState = {
       isPlaying: false,
       micActive: false,
       hasTrack: false,
@@ -40,7 +30,7 @@ vi.mock('../src/core', () => {
 
     private ensureNotDestroyed() {
       if (this.destroyed) {
-        throw new MockAudioBandsError(
+        throw new AudioBandsError(
           'lifecycle',
           'destroyed',
           'This AudioBands instance was destroyed',
@@ -138,7 +128,7 @@ vi.mock('../src/core', () => {
     });
     getAnalyserConfig = vi.fn(() => {
       this.ensureNotDestroyed();
-      return { fftSize: 1024, smoothingTimeConstant: 0.5 };
+      return { fftSize: 1024, smoothingTimeConstant: 0.5, minDecibels: -100, maxDecibels: -20 };
     });
     getSampleRate = vi.fn(() => {
       this.ensureNotDestroyed();
@@ -149,17 +139,20 @@ vi.mock('../src/core', () => {
     });
   }
 
-  return { AudioBands: MockAudioBands, AudioBandsError: MockAudioBandsError };
+  return { AudioBands: MockAudioBands };
 });
 
-import { AudioBands, AudioBandsError } from '../src/core';
+import { AudioBands } from '../src/core';
 import { useAudioBands } from '../src/react';
 
 const MockAudioBands = AudioBands as unknown as {
-  nextPlayError: InstanceType<typeof AudioBandsError> | null;
+  nextPlayError: AudioBandsError | null;
   instances: Array<{
+    destroyed: boolean;
     destroy: ReturnType<typeof vi.fn>;
     load: ReturnType<typeof vi.fn>;
+    enableMic: ReturnType<typeof vi.fn>;
+    disableMic: ReturnType<typeof vi.fn>;
     play: ReturnType<typeof vi.fn>;
     togglePlayPause: ReturnType<typeof vi.fn>;
     setLoop: ReturnType<typeof vi.fn>;
@@ -231,6 +224,23 @@ describe('useAudioBands', () => {
     expect(MockAudioBands.instances[1].destroy).not.toHaveBeenCalled();
   });
 
+  it('forwards explicit mic controls to the current instance even before micActive changes', async () => {
+    const { result, rerender, unmount } = renderHook(
+      ({ fftSize }) => useAudioBands({ mic: { fftSize } }),
+      { initialProps: { fftSize: 256 } },
+    );
+    const { enableMic, disableMic } = result.current;
+    rerender({ fftSize: 512 });
+    const current = MockAudioBands.instances.at(-1)!;
+    const request = enableMic();
+    disableMic();
+    await request;
+    expect(current.enableMic).toHaveBeenCalledTimes(1);
+    expect(current.disableMic).toHaveBeenCalledTimes(1);
+    unmount();
+    await expect(enableMic()).rejects.toMatchObject({ code: 'destroyed' });
+  });
+
   it('uses the latest callback closures without recreating the instance', async () => {
     MockAudioBands.instances.length = 0;
     MockAudioBands.nextPlayError = null;
@@ -286,14 +296,16 @@ describe('useAudioBands', () => {
     const instance = MockAudioBands.instances[0];
 
     result.current.setBandRanges({ bass: { from: 0, to: 0.1 } });
-    result.current.setAnalyserConfig('mic', { smoothingTimeConstant: 0.5 });
+    result.current.setAnalyserConfig('mic', { smoothingTimeConstant: 0.5, maxDecibels: -20 });
     expect(result.current.getBandRanges().bass).toEqual({ from: 0, to: 0.1 });
-    expect(result.current.getAnalyserConfig('mic')).toEqual({ fftSize: 1024, smoothingTimeConstant: 0.5 });
+    expect(result.current.getAnalyserConfig('mic')).toEqual({
+      fftSize: 1024, smoothingTimeConstant: 0.5, minDecibels: -100, maxDecibels: -20,
+    });
     expect(result.current.getSampleRate()).toBe(48000);
     rerender();
 
     expect(instance.setBandRanges).toHaveBeenCalledWith({ bass: { from: 0, to: 0.1 } });
-    expect(instance.setAnalyserConfig).toHaveBeenCalledWith('mic', { smoothingTimeConstant: 0.5 });
+    expect(instance.setAnalyserConfig).toHaveBeenCalledWith('mic', { smoothingTimeConstant: 0.5, maxDecibels: -20 });
     expect(instance.getAnalyserConfig).toHaveBeenCalledWith('mic');
     expect(MockAudioBands.instances).toHaveLength(1);
   });

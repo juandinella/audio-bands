@@ -1,7 +1,9 @@
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { gzipSync } from 'node:zlib';
+import { build } from 'esbuild';
 
 const repoRoot = process.cwd();
 const tempRoot = mkdtempSync(join(tmpdir(), 'audio-bands-release-'));
@@ -30,7 +32,7 @@ function runJson(command, args, cwd = repoRoot) {
 try {
   run('npm', ['run', 'build']);
   const packOutput = runJson('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', tempRoot]);
-  const [{ filename, files }] = Object.values(JSON.parse(packOutput));
+  const [{ filename, files, size }] = Object.values(JSON.parse(packOutput));
   const tarballPath = join(tempRoot, filename);
   for (const required of ['LICENSE', 'README.md', 'dist/index.js', 'dist/core-entry.js', 'dist/react-entry.js']) {
     if (!files.some((file) => file.path === required)) {
@@ -38,44 +40,47 @@ try {
     }
   }
 
-  const extractDir = join(tempRoot, 'package');
-  mkdirSync(extractDir, { recursive: true });
-  run('tar', ['-xzf', tarballPath, '-C', extractDir]);
-  mkdirSync(join(extractDir, 'package/node_modules'), { recursive: true });
-  symlinkSync(resolve(repoRoot, 'node_modules/react'), join(extractDir, 'package/node_modules/react'));
-  symlinkSync(resolve(repoRoot, 'node_modules/react-dom'), join(extractDir, 'package/node_modules/react-dom'));
+  console.log(`${filename}: ${size} bytes packed`);
+  const modules = join(tempRoot, 'node_modules');
+  const pkg = join(modules, '@juandinella/audio-bands');
+  mkdirSync(pkg, { recursive: true });
+  run('tar', ['-xzf', tarballPath, '--strip-components=1', '-C', pkg]);
 
-  const consumerDir = join(tempRoot, 'consumer');
-  mkdirSync(join(consumerDir, 'node_modules'), { recursive: true });
-  mkdirSync(join(consumerDir, 'node_modules/@juandinella'), { recursive: true });
-  symlinkSync(join(extractDir, 'package'), join(consumerDir, 'node_modules/@juandinella/audio-bands'), 'dir');
+  // Compile against the declarations in the tarball, outside the repo's tsconfig.
+  function checkConsumer(fixture) {
+    const file = `${fixture}.mts`;
+    copyFileSync(resolve('tests/consumer', file), join(tempRoot, file));
+    run(process.execPath, [
+      resolve('node_modules/typescript/bin/tsc'), '--strict', '--module', 'NodeNext',
+      '--target', 'ES2022', '--verbatimModuleSyntax', file,
+    ], tempRoot);
+    run(process.execPath, [`${fixture}.mjs`], tempRoot);
+  }
+  run(process.execPath, ['-e', `
+    const assert = require('node:assert/strict');
+    assert.throws(() => require.resolve('react'), { code: 'MODULE_NOT_FOUND' });
+    assert.equal(typeof require('@juandinella/audio-bands').AudioBands, 'function');
+    assert.equal(typeof require('@juandinella/audio-bands/core').AudioBands, 'function');
+  `], tempRoot);
+  checkConsumer('core');
+  console.log('Root and core without React: TypeScript, ESM and CommonJS OK');
 
-  writeFileSync(
-    join(consumerDir, 'esm.mjs'),
-    [
-      "import { AudioBands } from '@juandinella/audio-bands';",
-      "import { AudioBands as CoreAudioBands } from '@juandinella/audio-bands/core';",
-      "import { useAudioBands } from '@juandinella/audio-bands/react';",
-      "if (typeof AudioBands !== 'function') throw new Error('Missing root AudioBands export');",
-      "if (typeof CoreAudioBands !== 'function') throw new Error('Missing core AudioBands export');",
-      "if (typeof useAudioBands !== 'function') throw new Error('Missing react hook export');",
-    ].join('\n'),
-  );
+  symlinkSync(resolve('node_modules/react'), join(modules, 'react'), 'dir');
+  checkConsumer('react');
+  run(process.execPath, ['-e', `
+    require('node:assert/strict').equal(typeof require('@juandinella/audio-bands/react').useAudioBands, 'function');
+  `], tempRoot);
+  console.log('React hook: TypeScript, ESM and CommonJS OK');
 
-  writeFileSync(
-    join(consumerDir, 'cjs.cjs'),
-    [
-      "const root = require('@juandinella/audio-bands');",
-      "const core = require('@juandinella/audio-bands/core');",
-      "const react = require('@juandinella/audio-bands/react');",
-      "if (typeof root.AudioBands !== 'function') throw new Error('Missing CJS root AudioBands export');",
-      "if (typeof core.AudioBands !== 'function') throw new Error('Missing CJS core AudioBands export');",
-      "if (typeof react.useAudioBands !== 'function') throw new Error('Missing CJS react hook export');",
-    ].join('\n'),
-  );
-
-  run('node', ['esm.mjs'], consumerDir);
-  run('node', ['cjs.cjs'], consumerDir);
+  // Bundle each public entry independently, including shared chunks but excluding React.
+  for (const entry of ['@juandinella/audio-bands', '@juandinella/audio-bands/core', '@juandinella/audio-bands/react']) {
+    const { outputFiles } = await build({
+      absWorkingDir: tempRoot, entryPoints: [entry], platform: 'browser', format: 'esm',
+      bundle: true, minify: true, write: false, external: ['react'],
+    });
+    const bytes = outputFiles[0].contents;
+    console.log(`${entry}: ${bytes.length} bytes minified, ${gzipSync(bytes).length} bytes gzip`);
+  }
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
 }

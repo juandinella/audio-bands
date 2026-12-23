@@ -35,12 +35,23 @@ jobs:
 
       - run: npm ci
 
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium firefox webkit
+
+      - name: Provide a virtual audio output for Firefox
+        run: bash scripts/ci-audio.sh
 
       - run: npm test
 
-      - run: npx tsc --noEmit
+      - run: npm run typecheck
 
       - run: npm run test:browser
 
       - run: npm run test:release
+
+      - name: Build and test the website
+        working-directory: examples
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm run test:site
