@@ -8,6 +8,9 @@ What to check when reviewing a change here. Public API in `README.md`, release h
 - A breaking change shipped under a patch or minor version.
 - A published package missing an entry point or file. `npm run test:release` packs and imports it.
 - `AudioContext`s or microphone tracks left open after unmount or reconfiguration.
+- A microphone granted after switching inputs stays live, or `micActive` stays true after the browser ends the track.
+- An interrupted `play()` pauses a newer play or changes its error state, including on the same media element.
+- Example visualizations use hardcoded band edges that disagree with `getBandRanges()` at the current sample rate.
 
 ## Juan always reads
 

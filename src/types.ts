@@ -31,6 +31,10 @@ export type AudioBandsErrorCode =
 export type AudioAnalyserConfig = {
   fftSize?: number;
   smoothingTimeConstant?: number;
+  /** Frequency level mapped to byte 0. Defaults to -100 dB. */
+  minDecibels?: number;
+  /** Frequency level mapped to byte 255. Defaults to -30 dB. */
+  maxDecibels?: number;
 };
 
 export type BandRange = {

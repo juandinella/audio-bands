@@ -2,19 +2,23 @@
 
 The Vite + React site includes the landing page, documentation and five live examples. Copyable package integrations also live in `snippets/`.
 
+From the repository root, install both dependency trees and the test browser:
+
 ```sh
-npm install
-npm run dev
+npm ci
+npx playwright install chromium
+cd examples
+npm ci
 npm run typecheck
 npm run build
 npm run test:site
 ```
 
-Run these commands from `examples/`. Browser checks use the repository's Playwright installation; install Chromium with `npx playwright install chromium` from the repository root first.
+Use `npm run dev` from `examples/` for local development. Playwright uses the root installation and tests the built site. Rebuild after edits. On Linux CI the tests use Google Chrome for AAC playback. The tests mute playback after analysis and use a simulated microphone.
 
 ## Pages
 
-- `/`: introduction and live bass/mid/high meters
+- `/`: AB-1 analyser with four tracks, microphone input, live meters and crossover controls
 - `/docs/`: quick starts, concepts, API, configuration and troubleshooting
 - `/examples/`: ordered example collection
 - `/examples/pulse/`: one band driving CSS scale
@@ -35,9 +39,12 @@ The build also generates a sitemap, PNG social image, `/docs.md` from the packag
 
 ## Source
 
-- `src/Demo.tsx`: shared playback, mic controls, DOM meters and Canvas renderers
-- `src/three-scene.ts`: Three.js renderer and resource cleanup
+- `src/landing/Analyser.tsx` and `src/landing/deck.ts`: AB-1 controls, meters and audio lifecycle
+- `src/examples/Stage.tsx`: playback, mic input, DOM meters and Canvas renderers
+- `src/examples/sculpture.ts`: Three.js renderer and resource cleanup
 - `src/content.ts`: example descriptions, teaching excerpts and complete quick starts
-- `src/Docs.tsx`: browser documentation
+- `src/docs/Prose.tsx` and `src/docs/content.tsx`: documentation, API tables and configuration
+- `public/ab-1.webp`: screenshot used in the package README
+- `public/audio/CREDITS.md`: music credits and licenses
 
 The site aliases audio-bands to the repository source. Three.js and Sharp are website-only dependencies; neither is added to the published library. Three.js is loaded only on the advanced example route. Sharp generates the social image at build time.

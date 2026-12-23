@@ -1,9 +1,6 @@
 import type { ReactNode } from 'react';
 import { install, react as reactExample, vanilla as vanillaExample } from '../content';
 
-// One source of documentation for the three treatments. Copy follows the
-// current site docs, updated for the live settings in 0.7.0.
-
 export { install, reactExample, vanillaExample };
 
 export const framesCode = `const frame = audio.snapshot();
@@ -11,7 +8,8 @@ const { bass, mid, high, overall } = frame.bands;
 const fft = frame.fft;           // frequency bytes, 0–255
 const waveform = frame.waveform; // time-domain bytes, 0–255`;
 
-export const micCode = `async function startMic() {
+export const micCode = `// Connect these handlers to the Start and Stop buttons.
+async function startMic() {
   try {
     await audio.enableMic();
   } catch (error) {
@@ -20,11 +18,12 @@ export const micCode = `async function startMic() {
   }
 }
 
-// In your animation loop:
-const frame = audio.snapshot('mic');
+function stopMic() {
+  audio.disableMic(); // Also cancels pending access.
+}
 
-// When the user stops:
-audio.disableMic();`;
+// In your animation loop:
+const frame = audio.snapshot('mic');`;
 
 export const liveCode = `// Move the bass/mid edge to ~120 Hz without stopping playback.
 const nyquist = audio.getSampleRate() / 2;
@@ -34,7 +33,10 @@ audio.setBandRanges({
 });
 
 // Slower, finer analysis for the music source.
-audio.setAnalyserConfig('music', { fftSize: 2048, smoothingTimeConstant: 0.95 });`;
+audio.setAnalyserConfig('music', { fftSize: 2048, smoothingTimeConstant: 0.95 });
+
+// Give loud peaks more room on the meter.
+audio.setAnalyserConfig('music', { minDecibels: -90, maxDecibels: -20 });`;
 
 export const optionsCode = `const audio = new AudioBands({
   music: { fftSize: 2048, smoothingTimeConstant: 0.6 },
@@ -64,8 +66,8 @@ export const methods: Method[] = [
   { group: 'Reading', name: 'getWaveform(source?)', returns: 'Uint8Array | null', does: 'fftSize time-domain samples, 0–255. Reused buffer.' },
   { group: 'Live settings', name: 'setBandRanges(ranges)', returns: 'void', does: 'Change bass/mid/high regions while playing. Omitted bands keep theirs.', since: '0.7' },
   { group: 'Live settings', name: 'getBandRanges()', returns: '{ bass, mid, high }', does: 'Copies of the current regions.', since: '0.7' },
-  { group: 'Live settings', name: 'setAnalyserConfig(source, config)', returns: 'void', does: 'Change fftSize and smoothing for music or mic while playing.', since: '0.7' },
-  { group: 'Live settings', name: 'getAnalyserConfig(source?)', returns: '{ fftSize, smoothingTimeConstant }', does: 'The current analyser settings.', since: '0.7' },
+  { group: 'Live settings', name: 'setAnalyserConfig(source, config)', returns: 'void', does: 'Change FFT size, smoothing or dB limits for music or mic while playing.', since: '0.7' },
+  { group: 'Live settings', name: 'getAnalyserConfig(source?)', returns: 'Required<AudioAnalyserConfig>', does: 'The current FFT size, smoothing and both dB limits.', since: '0.7' },
   { group: 'Live settings', name: 'getSampleRate()', returns: 'number | null', does: 'The AudioContext rate; null before the first load or mic.', since: '0.7' },
   { group: 'Lifecycle', name: 'getState()', returns: 'AudioBandsState', does: 'isPlaying, hasTrack, micActive and separate load, playback and mic errors.' },
   { group: 'Lifecycle', name: 'destroy()', returns: 'void', does: 'Release the audio context, the track and the microphone stream.' },
@@ -76,8 +78,12 @@ export type Option = { name: string; type: string; fallback: string; range: stri
 export const options: Option[] = [
   { name: 'music.fftSize', type: 'number', fallback: '1024', range: 'power of two, 32–32768' },
   { name: 'music.smoothingTimeConstant', type: 'number', fallback: '0.7', range: '0–1' },
+  { name: 'music.minDecibels', type: 'number', fallback: '−100', range: 'finite, below maxDecibels' },
+  { name: 'music.maxDecibels', type: 'number', fallback: '−30', range: 'finite, above minDecibels' },
   { name: 'mic.fftSize', type: 'number', fallback: '1024', range: 'power of two, 32–32768' },
   { name: 'mic.smoothingTimeConstant', type: 'number', fallback: '0.8', range: '0–1' },
+  { name: 'mic.minDecibels', type: 'number', fallback: '−100', range: 'finite, below maxDecibels' },
+  { name: 'mic.maxDecibels', type: 'number', fallback: '−30', range: 'finite, above minDecibels' },
   { name: 'bandRanges.bass', type: '{ from, to }', fallback: '0 – 250 Hz', range: '0 ≤ from < to ≤ 1' },
   { name: 'bandRanges.mid', type: '{ from, to }', fallback: '250 – 4000 Hz', range: '0 ≤ from < to ≤ 1' },
   { name: 'bandRanges.high', type: '{ from, to }', fallback: '4000 – 16000 Hz', range: '0 ≤ from < to ≤ 1' },

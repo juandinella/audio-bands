@@ -10,7 +10,7 @@ npm install @juandinella/audio-bands
 
 ## What it solves
 
-Most audio visualization libraries either handle only playback with no analysis, or draw their own canvas and hide the data. This library only gives you numbers — what you render is up to you.
+Read one frame of music or microphone data and draw it with your own renderer. The core has no runtime dependencies.
 
 ## Vanilla JS
 
@@ -34,7 +34,7 @@ function loop() {
   const frame = audio.snapshot(); // preferred: one coherent analysis frame
   const { bass, mid, high, overall } = frame.bands;
   const custom = frame.customBands;
-  const fft = frame.fft; // Uint8Array(128) — raw frequency bins
+  const fft = frame.fft; // Uint8Array(512) by default, or null before setup
   raf = requestAnimationFrame(loop);
 }
 raf = requestAnimationFrame(loop);
@@ -58,6 +58,9 @@ const {
   seek,
   getDuration,
   getCurrentTime,
+  enableMic,
+  disableMic,
+  toggleMic,
   snapshot,
   getBands,
   getCustomBands,
@@ -75,6 +78,8 @@ const {
 
 Read `snapshot()` inside a `useEffect` animation loop and cancel the RAF in its cleanup. Calling `snapshot()` during render does not subscribe to audio frames. Catch rejected promises from event handlers even when error callbacks are configured. See `examples/snippets/basic-react.tsx` for a complete integration.
 
+Since 0.9.0 the hook exposes `enableMic()` and `disableMic()` alongside `toggleMic()`. Call `disableMic()` when switching away, even during a pending permission request. If the browser ends the active track, `micActive` returns to false and `onMicStop` runs once.
+
 ## Key API
 
 - `snapshot(source?)` — preferred analysis read; returns `{ bands, customBands, fft, waveform }` using one frequency read and one time-domain read
@@ -87,7 +92,8 @@ Read `snapshot()` inside a `useEffect` animation loop and cancel the RAF in its 
 - `load(url)` / `play()` / `pause()` — transport controls split from analyser setup
 - `setLoop(loop)` / `seek(seconds)` / `getDuration()` / `getCurrentTime()` — basic track transport helpers
 - `togglePlayPause()` is async and rejects if switching into playback fails
-- `setBandRanges(ranges)` / `setAnalyserConfig(source, config)` — change band ranges, `fftSize` and smoothing on a running instance without stopping playback (since 0.7)
+- `setBandRanges(ranges)` / `setAnalyserConfig(source, config)` — change band ranges, `fftSize`, smoothing and decibel limits without stopping playback
+- Since 0.9.0 `music` and `mic` accept `minDecibels` and `maxDecibels` (defaults -100 and -30, finite with min < max). These scale FFT bytes and band levels only. Both appear in `getAnalyserConfig()`.
 - `getBandRanges()` / `getAnalyserConfig(source?)` / `getSampleRate()` — read the current settings; a range share × `getSampleRate() / 2` gives Hz (since 0.7)
 - `getState()` — returns playback, mic, and error state
 - `destroy()` — closes AudioContext and stops mic stream
@@ -95,12 +101,13 @@ Read `snapshot()` inside a `useEffect` animation loop and cancel the RAF in its 
 ## Notes
 
 - `AudioContext` is created lazily on first `load()` or `enableMic()` call
-- Call playback and microphone activation from a user gesture. They resume suspended contexts but cannot bypass browser autoplay policy
+- Call playback and microphone activation from a user gesture. They resume suspended or interrupted contexts but cannot bypass browser autoplay policy
 - Mic access requires HTTPS or localhost and user permission. Concurrent activations share a request; disabling or destroying stops late streams
 - Cross-origin tracks require CORS headers and are loaded anonymously
 - FFT and waveform arrays are reused, including those inside `snapshot()`. Copy with `.slice()` before retaining a frame
 - `load()` prepares the current track; call `play()` or `togglePlayPause()` to start playback
 - `loadError` is for track loading failures; `playbackError` is for play rejections such as autoplay policy
+- An interrupted `play()` promise can reject without changing the current error state or pausing a later play
 - In the React hook, changing analyser config or band ranges recreates the underlying `AudioBands` instance; use the live setters to adjust analysis while audio plays
 - Root export is framework-agnostic, `@juandinella/audio-bands/core` is explicit core-only, and `@juandinella/audio-bands/react` exposes the hook
 - React is an optional peer dependency

@@ -4,6 +4,33 @@ All notable changes to this project will be documented in this file.
 
 This changelog was reconstructed from release commits and tags for the early versions of the package.
 
+## 0.9.0 - 2026-12-23
+
+### Upgrading from 0.8.0
+
+The existing analyser defaults and `toggleMic()` behavior stay the same. `getAnalyserConfig()` now returns `minDecibels` and `maxDecibels` too. Update exact comparisons and fixtures typed as `Required<AudioAnalyserConfig>` to include `-100` and `-30` respectively.
+
+### Added
+
+- `useAudioBands()` now exposes `enableMic()` and `disableMic()` alongside `toggleMic()`. Use `disableMic()` to cancel a pending microphone request before `micActive` becomes true.
+- Set `minDecibels` and `maxDecibels` independently for `music` and `mic`, at setup or with `setAnalyserConfig()`. For example, `audio.setAnalyserConfig('music', { maxDecibels: -20 })` gives loud peaks more room on the meter without changing playback volume.
+
+### Fixed
+
+- When the browser ends a microphone track, Audio Bands releases the stream, clears `micActive` and allows another request.
+- A late `play()` result can no longer pause a newer play or overwrite its error state. An interrupted call still reports rejection to its caller.
+- Playback and mic activation resume interrupted audio contexts. On WebKit a preloaded track could play while the analyser kept returning zeros.
+
+### Website
+
+- Switching the AB-1 back to Line cancels pending microphone access. Switching to Mic stops a loading track from starting automatically.
+- The spectrum example now colors FFT bins using the actual band ranges and sample rate, including the upper limit of the high band.
+
+### Verification
+
+- The browser suite now runs playback and analysis tests in Chromium, Firefox and WebKit. The release check also runs the website tests.
+- The packed consumer checks TypeScript, ESM and CommonJS, loads the core without React, and reports the minified and compressed size of each entry point.
+
 ## 0.8.0 - 2026-11-15
 
 ### Changed

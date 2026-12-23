@@ -1,369 +1,215 @@
 # audio-bands
 
-[![npm](https://img.shields.io/npm/v/@juandinella/audio-bands)](https://www.npmjs.com/package/@juandinella/audio-bands)
+**Audio in. Numbers out.** Read bass, mid and high levels from a song or microphone in the browser. One `snapshot()` gives you the levels, your own named bands, the FFT bins and the waveform for the same frame. You choose what to draw.
 
-**Demo**: [audio-bands.juandinella.com](https://audio-bands.juandinella.com)
+[Try the AB-1](https://audio-bands.juandinella.com/) · [Documentation](https://audio-bands.juandinella.com/docs/) · [Live examples](https://audio-bands.juandinella.com/examples/) · [npm](https://www.npmjs.com/package/@juandinella/audio-bands) · [Changelog](https://github.com/juandinella/audio-bands/blob/main/CHANGELOG.md)
 
-Headless audio analysis for the browser. Read a consistent frame of low/mid/high energy regions, custom named bands, raw FFT bins, and waveform data without shipping a renderer.
+[![The AB-1 playing a track, with a spectrum, three band meters, a waveform and a level needle](https://audio-bands.juandinella.com/ab-1.webp)](https://audio-bands.juandinella.com/)
 
-```ts
-const frame = audio.snapshot();
-const { bass, mid, high } = frame.bands;
-const custom = frame.customBands;
-const fft = frame.fft;
-```
-
-## Why
-
-Most audio libraries either only play audio or immediately draw a canvas for you. This one stays lower level: it gives you usable analysis data and lets you decide how to render it.
-
-The intended center of the API is `snapshot()`: one call, one coherent analysis frame.
-
-## Install
-
-```bash
+```sh
 npm install @juandinella/audio-bands
 ```
 
-For repository development, `npm test` covers the unit suite. `npm run test:browser` checks the built bundles and exercises native Web Audio in Chromium, including playback and microphone cleanup with a browser-provided test device.
+The core has no runtime dependencies. Both `@juandinella/audio-bands` and `@juandinella/audio-bands/core` work without React. The optional `/react` hook needs React 18 or newer. All three entry points include TypeScript declarations and support ESM and CommonJS.
 
-### Entry points
+## Quick start
 
-- `@juandinella/audio-bands`: main framework-agnostic export
-- `@juandinella/audio-bands/core`: explicit core-only entry
-- `@juandinella/audio-bands/react`: React hook
-
-If you use the React hook, install `react` as well.
-
-Minimal reference examples live in [`examples/README.md`](./examples/README.md). The Vite app in `examples/src/App.tsx` is a showcase demo, while `examples/snippets/` contains the smallest copyable integrations.
-
-## Usage
-
-### Vanilla JS
+Paste this into `index.html` in a Vite app and choose an audio file. The browser reads it locally. Click Play to watch the bass meter.
 
 ```html
-<button id="play" disabled>Play</button>
+<input type="file" accept="audio/*" aria-label="Track">
+<button disabled>Play</button>
+<label>Bass <meter min="0" max="1" value="0"></meter></label>
+<p role="alert"></p>
+
+<script type="module">
+  import { AudioBands } from '@juandinella/audio-bands';
+
+  const input = document.querySelector('input');
+  const button = document.querySelector('button');
+  const meter = document.querySelector('meter');
+  const error = document.querySelector('[role="alert"]');
+  let url;
+  let raf;
+
+  const audio = new AudioBands({
+    onStateChange({ hasTrack, isPlaying }) {
+      button.disabled = !hasTrack;
+      button.textContent = isPlaying ? 'Pause' : 'Play';
+      cancelAnimationFrame(raf);
+      if (isPlaying) raf = requestAnimationFrame(draw);
+      else meter.value = 0;
+    },
+  });
+
+  function draw() {
+    meter.value = audio.getBands().bass;
+    raf = requestAnimationFrame(draw);
+  }
+
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    error.textContent = '';
+    if (url) URL.revokeObjectURL(url);
+    url = URL.createObjectURL(file);
+    try { await audio.load(url); }
+    catch (e) { if (file === input.files[0]) error.textContent = e.message; }
+  };
+
+  button.onclick = () => {
+    error.textContent = '';
+    audio.togglePlayPause().catch(e => { error.textContent = e.message; });
+  };
+
+  window.addEventListener('pagehide', event => {
+    if (event.persisted) return;
+    cancelAnimationFrame(raf);
+    audio.destroy();
+    if (url) URL.revokeObjectURL(url);
+  });
+</script>
 ```
 
-```ts
-import { AudioBands } from '@juandinella/audio-bands';
+For a hosted track, pass its URL to `audio.load('/track.mp3')`. Loading prepares the track. Start playback from a separate click or tap so the browser has a fresh user gesture.
 
-const audio = new AudioBands({
-  music: {
-    fftSize: 512,
-    smoothingTimeConstant: 0.7,
-  },
-  customBands: {
-    presence: { from: 0.25, to: 0.5 },
-    air: { from: 0.5, to: 1 },
-  },
-  onLoadError: (error) => console.error('track error', error),
-  onMicError: (error) => console.error('mic error', error),
-});
+## Reading a frame
 
-const playButton = document.querySelector<HTMLButtonElement>('#play')!;
-let disposed = false;
-let raf = 0;
-
-function play() {
-  void audio.play().catch(console.error);
-}
-
-playButton.addEventListener('click', play);
-void audio.load('/track.mp3').then(() => {
-  if (!disposed) playButton.disabled = false;
-}).catch(console.error);
-
-function loop() {
-  const frame = audio.snapshot();
-  const { bass, mid, high, overall } = frame.bands;
-  const custom = frame.customBands;
-  const fft = frame.fft;
-  const waveform = frame.waveform;
-
-  raf = requestAnimationFrame(loop);
-}
-
-raf = requestAnimationFrame(loop);
-
-// Call when removing the visualizer.
-function cleanup() {
-  disposed = true;
-  cancelAnimationFrame(raf);
-  playButton.removeEventListener('click', play);
-  audio.destroy();
-}
+```js
+const { bands, customBands, fft, waveform } = audio.snapshot();
 ```
 
-### React hook
+Each band averages the frequency bytes in its range and divides by 255. The result runs from 0 to 1. Here are the default ranges and their bins at 48 kHz with `fftSize: 1024`:
 
-```tsx
-import { useEffect, useState } from 'react';
+| Reading | Frequency range | FFT bins | Example use |
+| --- | --- | --- | --- |
+| `bands.bass` | 0–250 Hz | 0–4 | Scale a circle with the kick |
+| `bands.mid` | 250 Hz–4 kHz | 5–84 | Rotate a shape with the melody |
+| `bands.high` | 4–16 kHz | 85–340 | Light up particles on cymbal hits |
+| `fft` above the high band | 16–24 kHz | 341–511 | Draw the rest of the spectrum |
+
+`bands.overall` is `0.5 * bass + 0.3 * mid + 0.2 * high`. Use it to drive a level meter. It measures relative activity and has no calibrated loudness units.
+
+The default edges follow the device sample rate and round down to whole bins. At 48 kHz each bin spans 46.875 Hz. You can see the effective edges change on the [AB-1](https://audio-bands.juandinella.com/) when you move the Resolution switch.
+
+`fft` and `waveform` are `Uint8Array` buffers with values from 0 to 255, or `null` before the analyser exists. By default you get 512 frequency bins and 1024 waveform samples. Later reads overwrite these buffers. To keep a frame, copy them with `fft?.slice()` and `waveform?.slice()`. The band objects are fresh on each snapshot.
+
+## React and microphone input
+
+This component reads the microphone directly into a meter. Stop also works while the permission prompt is open.
+
+```jsx
+import { useEffect, useRef } from 'react';
 import { useAudioBands } from '@juandinella/audio-bands/react';
 
-function Visualizer() {
-  const { loadTrack, togglePlayPause, snapshot, isPlaying, hasTrack } = useAudioBands();
-  const [frame, setFrame] = useState(() => snapshot());
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState('');
+export function MicMeter() {
+  const { enableMic, disableMic, micActive, micError, getBands } = useAudioBands();
+  const meter = useRef(null);
 
   useEffect(() => {
-    if (!isPlaying) return;
-    let raf = 0;
-    function loop() {
-      setFrame(snapshot());
-      raf = requestAnimationFrame(loop);
+    if (!micActive) return;
+    const node = meter.current;
+    let raf;
+    function draw() {
+      node.value = getBands('mic').overall;
+      raf = requestAnimationFrame(draw);
     }
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
-  }, [isPlaying, snapshot]);
+    draw();
+    return () => {
+      cancelAnimationFrame(raf);
+      node.value = 0;
+    };
+  }, [micActive, getBands]);
 
-  async function handleLoad() {
-    setIsLoading(true);
-    setError('');
-    try {
-      await loadTrack('/track.mp3');
-    } catch (error) {
-      setError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setIsLoading(false);
-    }
-  }
-
-  async function handlePlay() {
-    setError('');
-    try {
-      await togglePlayPause();
-    } catch (error) {
-      setError(error instanceof Error ? error.message : String(error));
-    }
-  }
-
-  return (
-    <>
-      <button onClick={handleLoad} disabled={isLoading}>
-        {isLoading ? 'Loading…' : 'Load track'}
-      </button>
-      <button onClick={handlePlay} disabled={isLoading || !hasTrack}>
-        {isPlaying ? 'Pause' : 'Play'}
-      </button>
-      {error && <p role="alert">{error}</p>}
-      <pre>{JSON.stringify(frame.bands, null, 2)}</pre>
-    </>
-  );
+  return <>
+    <button disabled={micActive} onClick={() => enableMic().catch(console.error)}>Start mic</button>
+    <button onClick={disableMic}>Stop</button>
+    <label>Level <meter ref={meter} min="0" max="1" /></label>
+    {micError && <p role="alert">{micError.message}</p>}
+  </>;
 }
 ```
 
-This example updates React state for a small text display. For canvas rendering, read `snapshot()` and draw inside the animation loop instead. The hook releases audio resources on unmount; the effect above cancels the loop.
+In vanilla JS, call `audio.enableMic()` from a user gesture, catch its rejection and read `audio.snapshot('mic')` in your loop. Call `audio.disableMic()` when switching away, even if `micActive` is still false. Concurrent requests share one prompt. The browser owns the dialog; if permission arrives after cancellation, the library stops the stream immediately.
 
-### Mic input
+Music and microphone have separate analysers. The microphone never feeds the speakers. If the browser ends an active track, `micActive` goes back to `false` and `onMicStop` runs once. You can call `enableMic()` again.
 
-```ts
-// Call from a click or tap handler.
-async function startMic() {
-  try {
-    await audio.enableMic();
-  } catch (error) {
-    console.error(error);
-  }
-}
+## Adjusting the analysis
 
-// Read these inside your animation loop after enabling the mic.
-const micBands = audio.getBands('mic');
-const micCustomBands = audio.getCustomBands('mic');
-const waveform = audio.getWaveform('mic');
+Both `new AudioBands(options)` and `useAudioBands(options)` accept the same settings:
+
+```js
+const audio = new AudioBands({
+  music: { fftSize: 2048, smoothingTimeConstant: 0.6 },
+  mic: { minDecibels: -90, maxDecibels: -20 },
+  customBands: { air: { from: 0.5, to: 0.75 } },
+});
+
+// Adjust a running analyser without interrupting playback.
+audio.setAnalyserConfig('music', { maxDecibels: -20 });
 ```
 
-## What `bass`, `mid`, `high`, and `overall` Mean
+| Setting | Music | Mic | Valid values |
+| --- | ---: | ---: | --- |
+| `fftSize` | 1024 | 1024 | Power of two, 32–32768 |
+| `smoothingTimeConstant` | 0.7 | 0.8 | 0–1. Higher values follow changes more slowly. |
+| `minDecibels` | −100 | −100 | Finite dB level mapped to byte 0 |
+| `maxDecibels` | −30 | −30 | Finite dB level mapped to byte 255, above `minDecibels` |
 
-`getBands()` returns three coarse analyser regions plus a convenience summary value:
+If the bass meter spends most of a song near 1, raise `maxDecibels` to give louder peaks more room. Raising `minDecibels` hides quieter bins. These limits affect FFT bytes and band readings only. Playback volume and waveform samples stay the same.
 
-- by default, `bass` covers 0–250 Hz, `mid` 250–4000 Hz and `high` 4000–16000 Hz. These are resolved against the audio context's sample rate, so they cover the same frequencies at 44.1, 48 or 96 kHz. `high` stops at 16 kHz because compressed audio carries little above it
-- a range you set yourself is a share of the spectrum from `0` to `1` (see [Notes](#notes)), so its frequencies follow the sample rate
-- each value is the average of the analyser's byte bins in that range, from `0` to `1`. How finely the bins split the range depends on `fftSize`; the default `1024` gives about 47 Hz per bin at 48 kHz
-- `overall` is a UI-oriented weighted summary (`bass * 0.5 + mid * 0.3 + high * 0.2`), not a perceptual loudness metric
+`bandRanges` overrides any of `bass`, `mid` and `high`. `customBands` adds named ranges to `snapshot().customBands`. Both use fractions of half the sample rate, with `0 ≤ from < to ≤ 1`. To set a crossover in Hz after loading:
 
-Use these values as stable control signals for interaction and motion. If you need tighter semantic control, define `customBands`. If you need physically meaningful bin-level data, use `getFftData()` or `snapshot()`.
-
-Use `snapshot()` first when you need a full analysis frame:
-
-- read `bands`, `customBands`, `fft`, and `waveform` together
-- avoid multiple analyser reads in one render loop
-- keep derived values synchronized
-
-Use `getBands()` when you only want stable, simple control signals:
-
-- pulsing a blob with low-end energy
-- scaling UI based on overall intensity
-- animating typography or CSS variables
-- driving scenes where three broad zones are enough
-
-Use `getCustomBands()` when the default bass/mid/high split is too coarse, but you still want named, high-level buckets:
-
-- separate `presence`, `air`, or `sub`
-- tune bands to your own design system or animation logic
-- keep your render code semantic instead of index-based
-
-Use `getFftData()` when you need bin-level detail:
-
-- bar visualizers
-- line spectrums
-- log interpolation
-- any renderer that maps directly over bins
-
-Rule of thumb:
-
-- `getBands()` for product UI
-- `getCustomBands()` for art direction
-- `getFftData()` for visualizers
-
-## API
-
-### `AudioBands`
-
-```ts
-new AudioBands(options?: AudioBandsOptions)
+```js
+const edge = 120 / (audio.getSampleRate() / 2);
+audio.setBandRanges({
+  bass: { from: 0, to: edge },
+  mid: { from: edge, to: audio.getBandRanges().mid.to },
+});
 ```
 
-#### Methods
+Live setters keep omitted fields. Invalid settings throw `AudioBandsError` with code `invalid_config` and leave the previous settings in place. Changing `fftSize` replaces both buffers. Changing `music`, `mic`, `bandRanges` or `customBands` in the hook options recreates the instance and stops playback. Use the setters for live controls.
 
-| Method                  | Description |
-| ----------------------- | ----------- |
-| `load(url)`             | Load a track, connect it to the analyser, and resolve when the media is ready. Rejects with `AudioBandsError` on load failure. |
-| `play()`                | Start playback for the current track. Rejects with `AudioBandsError` on failure. |
-| `pause()`               | Pause the current track. |
-| `setLoop(loop)`         | Set whether the current and future loaded tracks should loop. |
-| `seek(seconds)`         | Seek the current track to a given time in seconds. |
-| `getDuration()`         | Returns the current track duration in seconds, or `null` when unavailable. |
-| `getCurrentTime()`      | Returns the current playback time in seconds, or `null` when unavailable. |
-| `togglePlayPause()`     | Toggle the current track. Returns a promise and propagates playback errors when toggling into play. |
-| `enableMic()`           | Request microphone access and start mic analysis. Rejects with `AudioBandsError` on failure. |
-| `disableMic()`          | Stop mic input and clean up the stream. |
-| `snapshot(source?)`     | Returns `{ bands, customBands, fft, waveform }` using one frequency read and one time-domain read. The typed-array buffers are reused. |
-| `getBands(source?)`     | Returns normalized analyser-region energy `{ bass, mid, high, overall }`. |
-| `getCustomBands(source?)` | Returns normalized values for configured custom bands. |
-| `getFftData(source?)`   | Returns raw `Uint8Array` frequency bins. |
-| `getWaveform(source?)`  | Returns raw time-domain data for `'music'` or `'mic'`. |
-| `setBandRanges(ranges)` | Change the `bass` / `mid` / `high` ranges live. Bands left out keep their current range. |
-| `getBandRanges()`       | Returns a copy of the current `bass` / `mid` / `high` ranges. |
-| `setAnalyserConfig(source, config)` | Change `fftSize` and/or `smoothingTimeConstant` for `'music'` or `'mic'` live. Fields left out keep their current value. |
-| `getAnalyserConfig(source?)` | Returns the current analyser settings for `'music'` (default) or `'mic'`. |
-| `getSampleRate()`       | Returns the `AudioContext` sample rate, or `null` before the first `load()` or `enableMic()`. |
-| `getState()`            | Returns the current playback/mic/error state. |
-| `destroy()`             | Stop playback, release the mic and close the `AudioContext`. |
+## API reference
 
-### `useAudioBands()`
+| `AudioBands` method | Result |
+| --- | --- |
+| `load(url)` | `Promise<void>` that resolves when track metadata is ready |
+| `play()`, `togglePlayPause()` | `Promise<void>`; catch playback failures |
+| `pause()`, `seek(seconds)`, `setLoop(boolean)` | Pause, seek or set looping for current and future tracks |
+| `getDuration()`, `getCurrentTime()` | Seconds, or `null` when unavailable |
+| `enableMic()`, `disableMic()` | Request access (`Promise<void>`) or stop capture synchronously |
+| `snapshot(source?)` | One frequency read and one waveform read for the frame |
+| `getBands(source?)`, `getCustomBands(source?)` | Read just the standard or named bands |
+| `getFftData(source?)`, `getWaveform(source?)` | Read just the frequency or time-domain buffer |
+| `setBandRanges(ranges)`, `getBandRanges()` | Update or read the three ranges as fractions. Defaults assume 48 kHz until the context exists. |
+| `setAnalyserConfig(source, settings)`, `getAnalyserConfig(source?)` | Update or read FFT size, smoothing and dB limits |
+| `getSampleRate()` | Hz, or `null` before the first load or mic request |
+| `getState()` | `isPlaying`, `hasTrack`, `micActive`, `loadError`, `playbackError`, `micError` |
+| `destroy()` | Release the track, stop the microphone and close the audio context |
 
-```ts
-const {
-  isPlaying,
-  micActive,
-  hasTrack,
-  audioError,
-  loadError,
-  playbackError,
-  micError,
-  state,
-  loadTrack,
-  play,
-  pause,
-  setLoop,
-  seek,
-  getDuration,
-  getCurrentTime,
-  togglePlayPause,
-  toggleMic,
-  snapshot,
-  getBands,
-  getCustomBands,
-  getFftData,
-  getWaveform,
-  setBandRanges,
-  getBandRanges,
-  setAnalyserConfig,
-  getAnalyserConfig,
-  getSampleRate,
-} = useAudioBands(options);
-```
+`source` is `'music'` (default) or `'mic'`. The hook exposes the track loader as `loadTrack()`. It returns `state` and each state field, adds `audioError` (any error) and `toggleMic()`, and calls `destroy()` on unmount. Your code owns its animation loop.
 
-### `AudioBandsOptions`
+Callbacks include `onStateChange(state)`, `onPlay`, `onPause`, `onMicStart`, `onMicStop`, `onError(error)`, `onLoadError(error)`, `onPlaybackError(error)` and `onMicError(error)`. Catch rejected promises even when using callbacks. A superseded `play()` can reject without updating `playbackError`, firing error callbacks or stopping a later play.
 
-```ts
-type AudioBandsOptions = {
-  music?: {
-    fftSize?: number;
-    smoothingTimeConstant?: number;
-  };
-  mic?: {
-    fftSize?: number;
-    smoothingTimeConstant?: number;
-  };
-  bandRanges?: {
-    bass?: { from: number; to: number };
-    mid?: { from: number; to: number };
-    high?: { from: number; to: number };
-  };
-  customBands?: Record<string, { from: number; to: number }>;
-  onError?: (error: AudioBandsError) => void;
-  onLoadError?: (error: AudioBandsError) => void;
-  onPlaybackError?: (error: AudioBandsError) => void;
-  onMicError?: (error: AudioBandsError) => void;
-  onStateChange?: (state: AudioBandsState) => void;
-  onPlay?: () => void;
-  onPause?: () => void;
-  onMicStart?: () => void;
-  onMicStop?: () => void;
-};
-```
+## Compatibility
 
-### `AudioBandsState`
-
-```ts
-type AudioBandsState = {
-  isPlaying: boolean;
-  micActive: boolean;
-  hasTrack: boolean; // loading finished, even if playback later fails
-  loadError: AudioBandsError | null;
-  playbackError: AudioBandsError | null;
-  micError: AudioBandsError | null;
-};
-```
-
-## Notes
-
-- `AudioContext` is created lazily on the first call to `load()` or `enableMic()`.
-- Call `play()`, `togglePlayPause()`, and `enableMic()` from a click or tap handler. Playback and mic activation resume a suspended context, but cannot bypass the browser's autoplay policy. If loading across an `await` loses user activation, use separate load and play controls as in the React example.
-- Microphone access needs HTTPS or localhost and permission from the user. Concurrent `enableMic()` calls share a pending request. `disableMic()` and `destroy()` invalidate it and stop any stream received later. Late results cannot activate the mic or overwrite errors from a newer request. The library cannot dismiss the browser's permission dialog.
-- Cross-origin track URLs must allow CORS for your origin. The media element uses `crossOrigin = 'anonymous'`; a URL that plays outside Web Audio is not necessarily available for analysis.
-- `load()` prepares the current track but does not start playback. It resolves only after the media is ready enough for duration/seek reads to be meaningful, then you can call `play()` or `togglePlayPause()`.
-- `togglePlayPause()` follows the same playback error contract as `play()`: if toggling into play fails, the returned promise rejects.
-- `hasTrack` means the current track finished loading and is ready on the instance. It can still be `true` if `play()` fails later due to autoplay policy or another playback error.
-- `isPlaying` follows the underlying media element events, so it falls back to `false` when the track pauses or reaches `ended`.
-- `loadError` stores track loading failures only.
-- `playbackError` stores playback failures for the current track, such as autoplay-policy rejections.
-- In the React hook, changing `music`, `mic`, `bandRanges`, or `customBands` recreates the underlying `AudioBands` instance. To adjust analysis without interrupting playback, keep those options stable and call `setAnalyserConfig()` or `setBandRanges()` instead. Values set that way belong to the current instance; recreating it starts again from the options.
-- `setBandRanges()` and `setAnalyserConfig()` validate like the constructor options and throw `AudioBandsError` with code `invalid_config`, leaving the previous settings in place. A new `fftSize` replaces the buffers returned by `snapshot()`, `getFftData()` and `getWaveform()`; read the buffers again after changing it.
-- A band range you set covers a share of the spectrum from 0 Hz to half the sample rate, in equal-width bins. Multiply by `getSampleRate() / 2` to show it in Hz, or divide a frequency by it to build one: `{ from: 0, to: 120 / (audio.getSampleRate()! / 2) }`.
-- The default `bass` / `mid` / `high` ranges are defined in Hz. `getBandRanges()` returns them as shares of the spectrum at the context's sample rate, or at 48 kHz before the first `load()` or `enableMic()`.
-- Default analyser settings: `fftSize: 1024` for music and mic, `smoothingTimeConstant: 0.7` for music and `0.8` for mic.
-- The mic analyser is not connected to `AudioContext.destination`, so it will not feed back into the speakers.
-- `snapshot()` is the preferred way to read analysis inside `requestAnimationFrame`.
-- `getBands()`, `getCustomBands()`, `getFftData()`, and `getWaveform()` are convenience reads when you only need one view of the current frame.
-- `getFftData()`, `getWaveform()`, and the `fft` / `waveform` fields of `snapshot()` reuse their underlying buffers. Later reads overwrite earlier data. Use `frame.fft?.slice()` and `frame.waveform?.slice()` to retain a frame; treat the shared buffers as read-only. `bands` and `customBands` are new objects on each snapshot.
-- `fftSize` must be a power of two between `32` and `32768`.
-- Band ranges are normalized from `0` to `1`, where `0` is the start of the analyser spectrum and `1` is the end.
-- `overall` is intended as a simple UI summary, not as an acoustically weighted loudness value.
+- **Upgrading from 0.8.0 to 0.9.0:** the analyser defaults and `toggleMic()` stay the same. `getAnalyserConfig()` now includes both dB limits. Include them in exact object comparisons or `Required<AudioAnalyserConfig>` fixtures.
+- **Browser:** Web Audio runs on the client. Imports work during server rendering. Call `play()` and `enableMic()` from a user gesture. The browser decides which codecs it can decode.
+- **Remote tracks:** the audio server must allow anonymous CORS requests from your origin.
+- **Microphone:** use HTTPS or localhost. Access depends on browser permission and device availability.
 
 ## Development
 
-- CI uses Node.js 22 and npm 11.5.1. The release checker also supports npm 12's pack metadata format.
-- `npm test` builds the package and runs the unit suite.
-- `npx tsc --noEmit` checks the source types.
-- `npx playwright install chromium` installs the browser needed for local tests.
-- `npm run test:browser` checks the built bundles and native Web Audio playback/mic lifecycle in Chromium. Firefox and WebKit are not covered by this suite.
-- `npm run test:release` packs the library and verifies the published tarball shape from a temporary consumer app.
-- Pull requests, pushes to `main`, and `v*` tags run the release-check workflow. Use the manual `Publish to npm` GitHub Actions workflow with the release tag (`vX.Y.Z`). It refuses any other ref, a tag that does not match `package.json`, or a tag that is not on `main`, and it runs in the `npm-publish` environment.
+Use Node.js 22 and run `npm ci`, then `npx playwright install chromium firefox webkit`.
+
+- `npm test` builds the package and runs the unit suite. Then `npm run typecheck` checks the library and tests.
+- `npm run test:browser` tests the bundles and Web Audio in Chromium, Firefox and WebKit. Chromium also covers autoplay policy and microphone access with a simulated device.
+- `npm run test:release` packs the library, checks TypeScript, ESM and CommonJS from an isolated consumer, and reports minified and gzip sizes per entry with React excluded.
+- [Website development and tests](https://github.com/juandinella/audio-bands/blob/main/examples/README.md) cover the AB-1, docs and five examples.
+
+The manual npm publish workflow requires a `vX.Y.Z` tag on `main` matching `package.json` and approval in the `npm-publish` environment.
 
 ## License
 
-MIT
+[MIT](https://github.com/juandinella/audio-bands/blob/main/LICENSE)

@@ -30,7 +30,7 @@ export function mountAudioExample(playButton: HTMLButtonElement, output: HTMLEle
   }
 
   playButton.addEventListener('click', play);
-  void audio.load('/audio/gymnopedie-1.ogg').then(() => {
+  void audio.load('/audio/i-dunno.m4a').then(() => {
     if (!disposed) playButton.disabled = false;
   }).catch((error: Error) => {
     if (!disposed) output.textContent = error.message;

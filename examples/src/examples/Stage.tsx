@@ -5,8 +5,6 @@ import { tracks } from '../landing/deck';
 import type { createSculpture } from './sculpture';
 
 const names = ['bass', 'mid', 'high'] as const;
-// The library's default band regions, as shares of the FFT bins.
-const DEFAULT_EDGES = { bass: 0.08, mid: 0.4 };
 
 function readVar(el: Element, name: string) {
   return getComputedStyle(el).getPropertyValue(name).trim();
@@ -26,7 +24,7 @@ export default function Stage({ mode }: { mode: ExampleSlug }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const sculpture = useRef<ReturnType<typeof createSculpture> | null>(null);
   const active = mic ? audio.micActive : audio.isPlaying;
-  const { loadTrack, snapshot } = audio;
+  const { loadTrack, snapshot, getBandRanges, getAnalyserConfig } = audio;
 
   useEffect(() => {
     const q = matchMedia('(prefers-reduced-motion: reduce)');
@@ -86,6 +84,20 @@ export default function Stage({ mode }: { mode: ExampleSlug }) {
       high: readVar(root, '--c-high'),
       trace: readVar(root, '--c-trace'),
     };
+    // Resolve once per setup, including when playback starts with the real sample rate.
+    // Bins outside the analysed bands still belong to the full spectrum.
+    const binColors: string[] = [];
+    if (mode === 'spectrum') {
+      const ranges = getBandRanges();
+      binColors.length = getAnalyserConfig().fftSize / 2;
+      binColors.fill(readVar(root, '--dim'));
+      for (const name of names) {
+        const { from, to } = ranges[name];
+        const start = Math.floor(from * binColors.length);
+        const end = Math.max(start + 1, Math.floor(to * binColors.length));
+        binColors.fill(colors[name], start, end);
+      }
+    }
     let raf = 0;
     let prev = 0;
     let text = 0;
@@ -132,11 +144,9 @@ export default function Stage({ mode }: { mode: ExampleSlug }) {
         } else {
           // Raw bins on a linear axis, each bar in the colour of the band it falls in.
           const fft = active ? frame.fft : null;
-          const count = fft?.length ?? 128;
-          const step = w / count;
-          for (let i = 0; i < count; i++) {
-            const share = i / count;
-            ctx.fillStyle = share < DEFAULT_EDGES.bass ? colors.bass : share < DEFAULT_EDGES.mid ? colors.mid : colors.high;
+          const step = w / binColors.length;
+          for (let i = 0; i < binColors.length; i++) {
+            ctx.fillStyle = binColors[i];
             const bar = Math.max(2 * dpr, ((fft?.[i] ?? 0) / 255) * h * 0.92);
             ctx.fillRect(i * step, h - bar, Math.max(1, step - dpr), bar);
           }
@@ -163,7 +173,7 @@ export default function Stage({ mode }: { mode: ExampleSlug }) {
       cancelAnimationFrame(raf);
       resize.disconnect();
     };
-  }, [mode, mic, active, snapshot, reduced]);
+  }, [mode, mic, active, snapshot, reduced, getBandRanges, getAnalyserConfig]);
 
   const toggle = async () => {
     setError('');

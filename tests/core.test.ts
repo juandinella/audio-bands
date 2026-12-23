@@ -8,6 +8,8 @@ class MockAnalyser {
   private _fftSize = 256;
 
   smoothingTimeConstant = 0.8;
+  minDecibels = -100;
+  maxDecibels = -30;
   frequencyBinCount = 128;
   frequencyData = new Uint8Array(128) as Uint8Array<ArrayBuffer>;
   waveformData = new Uint8Array(256) as Uint8Array<ArrayBuffer>;
@@ -39,7 +41,8 @@ class MockSourceNode {
   disconnect = vi.fn();
 }
 
-class MockTrack {
+class MockTrack extends EventTarget {
+  readyState: MediaStreamTrackState = 'live';
   stop = vi.fn();
 }
 
@@ -80,7 +83,7 @@ class MockAudioContext {
   }
 }
 
-class MockAudioElement {
+class MockAudioElement extends EventTarget {
   static instances: MockAudioElement[] = [];
   static nextPlayError: unknown = null;
   static nextLoadError: unknown = null;
@@ -93,7 +96,6 @@ class MockAudioElement {
   currentTime = 0;
   paused = true;
   error: unknown = null;
-  private readonly listeners = new Map<string, Set<(event?: Event) => void>>();
   play = vi.fn(async () => {
     if (MockAudioElement.nextPlayError) {
       const error = MockAudioElement.nextPlayError;
@@ -115,41 +117,22 @@ class MockAudioElement {
         const error = MockAudioElement.nextLoadError;
         MockAudioElement.nextLoadError = null;
         this.error = error;
-        this.emit('error', { target: this } as Event);
+        this.emit('error');
         return;
       }
 
-      this.emit('loadedmetadata', { target: this } as Event);
-      this.emit('canplay', { target: this } as Event);
+      this.emit('loadedmetadata');
+      this.emit('canplay');
     });
   });
 
   constructor() {
+    super();
     MockAudioElement.instances.push(this);
   }
 
-  addEventListener(type: string, listener: EventListenerOrEventListenerObject): void {
-    const handler =
-      typeof listener === 'function'
-        ? listener
-        : listener.handleEvent.bind(listener);
-    const listeners = this.listeners.get(type) ?? new Set();
-    listeners.add(handler);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type: string, listener: EventListenerOrEventListenerObject): void {
-    const handler =
-      typeof listener === 'function'
-        ? listener
-        : listener.handleEvent.bind(listener);
-    this.listeners.get(type)?.delete(handler);
-  }
-
-  emit(type: string, event?: Event): void {
-    for (const listener of this.listeners.get(type) ?? []) {
-      listener(event);
-    }
+  emit(type: string): void {
+    this.dispatchEvent(new Event(type));
   }
 }
 
@@ -230,6 +213,62 @@ describe('AudioBands', () => {
     audio.destroy();
   });
 
+  it('releases an ended mic once and ignores its events after a retry', async () => {
+    const first = new MockMediaStream();
+    const second = new MockMediaStream();
+    mediaDevices.getUserMedia.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    const onMicStop = vi.fn();
+    const audio = new AudioBands({ onMicStop });
+    await audio.enableMic();
+    first.tracks[0].dispatchEvent(new Event('ended'));
+    expect(audio.getState()).toMatchObject({ micActive: false, micError: null });
+    expect(audio.snapshot('mic')).toMatchObject({ fft: null, waveform: null });
+    expect(onMicStop).toHaveBeenCalledTimes(1);
+
+    await audio.enableMic();
+    first.tracks[0].dispatchEvent(new Event('ended'));
+    expect(audio.getState().micActive).toBe(true);
+    expect(second.tracks[0].stop).not.toHaveBeenCalled();
+    audio.disableMic();
+    second.tracks[0].dispatchEvent(new Event('ended'));
+    expect(onMicStop).toHaveBeenCalledTimes(2);
+    audio.destroy();
+  });
+
+  it('does not activate a mic that ended while the context was resuming', async () => {
+    const stream = new MockMediaStream();
+    const onMicStart = vi.fn();
+    const audio = new AudioBands({ onMicStart });
+    await audio.load('/track.mp3');
+    const ctx = MockAudioContext.instances[0];
+    const resumption = deferred<void>();
+    ctx.state = 'suspended';
+    ctx.resume.mockReturnValueOnce(resumption.promise);
+    mediaDevices.getUserMedia.mockResolvedValue(stream);
+
+    const enabling = audio.enableMic();
+    await Promise.resolve();
+    stream.tracks[0].dispatchEvent(new Event('ended'));
+    resumption.resolve();
+    await enabling;
+    expect(onMicStart).not.toHaveBeenCalled();
+    expect(audio.getState().micActive).toBe(false);
+    expect(audio.getState().hasTrack).toBe(true);
+    audio.destroy();
+  });
+
+  it('rejects a microphone that ended before it was delivered', async () => {
+    const stream = new MockMediaStream();
+    stream.tracks[0].readyState = 'ended';
+    mediaDevices.getUserMedia.mockResolvedValueOnce(stream).mockResolvedValueOnce(new MockMediaStream());
+    const audio = new AudioBands();
+    await expect(audio.enableMic()).rejects.toMatchObject({ code: 'mic_error' });
+    expect(audio.getState().micActive).toBe(false);
+    await audio.enableMic();
+    expect(audio.getState()).toMatchObject({ micActive: true, micError: null });
+    audio.destroy();
+  });
+
   it.each(['resolve', 'reject'] as const)('ignores a cancelled request that later %ss while a new mic is active', async (settle) => {
     const oldPermission = deferred<MockMediaStream>();
     const oldStream = new MockMediaStream();
@@ -278,11 +317,11 @@ describe('AudioBands', () => {
     audio.destroy();
   });
 
-  it('resumes a suspended context for playback', async () => {
+  it.each(['suspended', 'interrupted'] as const)('resumes a %s context for playback', async (state) => {
     const audio = new AudioBands();
     await audio.load('/track.mp3');
     const ctx = MockAudioContext.instances[0];
-    ctx.state = 'suspended';
+    ctx.state = state;
 
     await audio.play();
     expect(ctx.resume).toHaveBeenCalledTimes(1);
@@ -320,11 +359,66 @@ describe('AudioBands', () => {
     audio.destroy();
   });
 
-  it('resumes the context when enabling microphone analysis', async () => {
+  it('rejects a stale play without pausing the new play or reporting a current error', async () => {
+    const onPlaybackError = vi.fn();
+    const onError = vi.fn();
+    const audio = new AudioBands({ onPlaybackError, onError });
+    await audio.load('/track.mp3');
+    const element = MockAudioElement.instances[0];
+    const pending = deferred<void>();
+    element.play.mockReturnValueOnce(pending.promise);
+    const first = audio.play();
+    await audio.play();
+    const cause = new DOMException('Interrupted', 'AbortError');
+    pending.reject(cause);
+    await expect(first).rejects.toMatchObject({ code: 'playback_error', cause });
+    expect(element.paused).toBe(false);
+    expect(audio.getState()).toMatchObject({ isPlaying: true, playbackError: null });
+    expect(onPlaybackError).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    audio.destroy();
+  });
+
+  it('keeps the latest playback failure when an earlier play resolves late', async () => {
+    const audio = new AudioBands();
+    await audio.load('/track.mp3');
+    const pending = deferred<void>();
+    MockAudioElement.instances[0].play.mockReturnValueOnce(pending.promise);
+    const first = audio.play();
+    const cause = new Error('blocked');
+    MockAudioElement.nextPlayError = cause;
+    await expect(audio.play()).rejects.toMatchObject({ cause });
+    pending.resolve();
+    await first;
+    expect(audio.getState().playbackError?.cause).toBe(cause);
+    audio.destroy();
+  });
+
+  it('does not report a playback failure when pause interrupts a pending play', async () => {
+    const onPlaybackError = vi.fn();
+    const audio = new AudioBands({ onPlaybackError });
+    await audio.load('/track.mp3');
+    const pending = deferred<void>();
+    const element = MockAudioElement.instances[0];
+    element.play.mockImplementationOnce(() => {
+      element.paused = false;
+      return pending.promise;
+    });
+    const playing = audio.play();
+    audio.pause();
+    pending.reject(new DOMException('Interrupted', 'AbortError'));
+    await expect(playing).rejects.toMatchObject({ code: 'playback_error' });
+    expect(element.pause).toHaveBeenCalledTimes(1);
+    expect(audio.getState()).toMatchObject({ isPlaying: false, playbackError: null });
+    expect(onPlaybackError).not.toHaveBeenCalled();
+    audio.destroy();
+  });
+
+  it.each(['suspended', 'interrupted'] as const)('resumes a %s context for microphone analysis', async (state) => {
     const audio = new AudioBands();
     await audio.load('/track.mp3');
     const ctx = MockAudioContext.instances[0];
-    ctx.state = 'suspended';
+    ctx.state = state;
     mediaDevices.getUserMedia.mockResolvedValue(new MockMediaStream());
 
     await audio.enableMic();
@@ -414,8 +508,9 @@ describe('AudioBands', () => {
   it('uses music-friendly analyser defaults', async () => {
     mediaDevices.getUserMedia.mockResolvedValue(new MockMediaStream());
     const audio = new AudioBands();
-    expect(audio.getAnalyserConfig()).toEqual({ fftSize: 1024, smoothingTimeConstant: 0.7 });
-    expect(audio.getAnalyserConfig('mic')).toEqual({ fftSize: 1024, smoothingTimeConstant: 0.8 });
+    const defaults = { fftSize: 1024, minDecibels: -100, maxDecibels: -30 };
+    expect(audio.getAnalyserConfig()).toEqual({ ...defaults, smoothingTimeConstant: 0.7 });
+    expect(audio.getAnalyserConfig('mic')).toEqual({ ...defaults, smoothingTimeConstant: 0.8 });
     audio.destroy();
   });
 
@@ -467,7 +562,7 @@ describe('AudioBands', () => {
     audio.setAnalyserConfig('music', { fftSize: 2048 });
     expect(music.fftSize).toBe(2048);
     expect(music.smoothingTimeConstant).toBe(0.2);
-    expect(audio.getAnalyserConfig()).toEqual({ fftSize: 2048, smoothingTimeConstant: 0.2 });
+    expect(audio.getAnalyserConfig()).toMatchObject({ fftSize: 2048, smoothingTimeConstant: 0.2 });
     const after = audio.snapshot();
     expect(after.fft).toHaveLength(1024);
     expect(after.waveform).toHaveLength(2048);
@@ -476,7 +571,7 @@ describe('AudioBands', () => {
     expect(() => audio.setAnalyserConfig('music', { fftSize: 1000, smoothingTimeConstant: 0.5 })).toThrow(
       AudioBandsError,
     );
-    expect(audio.getAnalyserConfig('music')).toEqual({ fftSize: 2048, smoothingTimeConstant: 0.2 });
+    expect(audio.getAnalyserConfig('music')).toMatchObject({ fftSize: 2048, smoothingTimeConstant: 0.2 });
     expect(music.smoothingTimeConstant).toBe(0.2);
 
     audio.setAnalyserConfig('mic', { fftSize: 64, smoothingTimeConstant: 0.1 });
@@ -489,6 +584,43 @@ describe('AudioBands', () => {
     audio.setAnalyserConfig('mic', { smoothingTimeConstant: 0.9 });
     expect(mic.smoothingTimeConstant).toBe(0.9);
     expect(music.smoothingTimeConstant).toBe(0.2);
+    audio.destroy();
+  });
+
+  it('keeps independent dB ranges when sources start, change and reconnect', async () => {
+    mediaDevices.getUserMedia.mockImplementation(async () => new MockMediaStream());
+    const audio = new AudioBands({ music: { minDecibels: -90, maxDecibels: -20 } });
+    audio.setAnalyserConfig('mic', { minDecibels: -80 });
+    await audio.load('/track.mp3');
+    await audio.enableMic();
+    const analysers = MockAudioContext.instances[0].analysers;
+    expect(analysers[0]).toMatchObject({ minDecibels: -90, maxDecibels: -20 });
+    expect(analysers[1]).toMatchObject({ minDecibels: -80, maxDecibels: -30 });
+    const { fft, waveform } = audio.snapshot('mic');
+    audio.setAnalyserConfig('mic', { maxDecibels: -10 });
+    expect(analysers[1]).toMatchObject({ minDecibels: -80, maxDecibels: -10 });
+    expect(audio.snapshot('mic').fft).toBe(fft);
+    expect(audio.snapshot('mic').waveform).toBe(waveform);
+    audio.disableMic();
+    await audio.enableMic();
+    expect(analysers[2]).toMatchObject({ minDecibels: -80, maxDecibels: -10 });
+    expect(audio.getAnalyserConfig()).toMatchObject({ minDecibels: -90, maxDecibels: -20 });
+    audio.destroy();
+  });
+
+  it.each([
+    { minDecibels: -30 }, { maxDecibels: -101 }, { minDecibels: NaN },
+    { maxDecibels: Infinity }, { minDecibels: -Number.MAX_VALUE },
+    { minDecibels: -40.00000001, maxDecibels: -40 },
+  ])('rejects invalid Web Audio dB limits without changing other settings: %o', async (config) => {
+    expect(() => new AudioBands({ mic: config })).toThrow(AudioBandsError);
+    const audio = new AudioBands();
+    await audio.load('/track.mp3');
+    const before = audio.getAnalyserConfig();
+    expect(() => audio.setAnalyserConfig('music', { fftSize: 512, ...config }))
+      .toThrow(expect.objectContaining({ code: 'invalid_config' }));
+    expect(audio.getAnalyserConfig()).toEqual(before);
+    expect(MockAudioContext.instances[0].analysers[0]).toMatchObject(before);
     audio.destroy();
   });
 

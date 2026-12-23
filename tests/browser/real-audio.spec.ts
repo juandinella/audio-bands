@@ -1,7 +1,7 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import type {} from './fixture/real';
 
-test('resumes a preloaded real AudioContext on click and reads a decoded tone', async ({ page }) => {
+test('resumes a preloaded real AudioContext on click and reads a decoded tone', { tag: '@chromium' }, async ({ page }) => {
   await page.goto('/real.html');
   await expect.poll(() => page.evaluate(() => window.audioTest.loaded)).toBe(true);
   expect(await page.evaluate(() => window.audioTest.contexts[0].state)).toBe('suspended');
@@ -21,7 +21,7 @@ test('resumes a preloaded real AudioContext on click and reads a decoded tone', 
   await expect.poll(() => page.evaluate(() => window.audioTest.contexts[0].state)).toBe('closed');
 });
 
-test('releases real microphone tracks and contexts after hook reconfiguration and unmount', async ({ page }) => {
+test('releases real microphone tracks and contexts after hook reconfiguration and unmount', { tag: '@chromium' }, async ({ page }) => {
   await page.goto('/real.html');
   await expect.poll(() => page.evaluate(() => window.audioTest.loaded)).toBe(true);
   await page.getByRole('button', { name: 'Toggle microphone' }).click();
@@ -45,6 +45,18 @@ test('releases real microphone tracks and contexts after hook reconfiguration an
   await page.getByRole('button', { name: 'Unmount microphone' }).click();
   await expect.poll(() => page.evaluate(() => window.audioTest.contexts.slice(1).every((ctx) => ctx.state === 'closed'))).toBe(true);
   expect(await page.evaluate(() => window.audioTest.streams.every((stream) => stream.getTracks().every((track) => track.readyState === 'ended')))).toBe(true);
+  const late = await page.evaluate(async () => {
+    const { hook, contexts } = window.audioTest;
+    const before = contexts.length;
+    let requests = 0;
+    navigator.mediaDevices.getUserMedia = async () => {
+      requests++;
+      throw new Error('Unexpected microphone request after unmount');
+    };
+    const code = await hook!.enableMic().catch(error => error.code);
+    return { code, newContexts: contexts.length - before, requests };
+  });
+  expect(late).toEqual({ code: 'destroyed', newContexts: 0, requests: 0 });
 });
 
 test('changes a real analyser live without interrupting playback', async ({ page }) => {
@@ -52,20 +64,20 @@ test('changes a real analyser live without interrupting playback', async ({ page
   await expect.poll(() => page.evaluate(() => window.audioTest.loaded)).toBe(true);
   await page.getByRole('button', { name: 'Play track', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.audioTest.core.getState().isPlaying)).toBe(true);
+  const hasSignal = () => page.evaluate(() => window.audioTest.core.getFftData()?.some(value => value > 0));
+  await expect.poll(hasSignal).toBe(true);
 
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(() => {
     const { core } = window.audioTest;
     const sampleRate = core.getSampleRate();
     core.setAnalyserConfig('music', { fftSize: 2048, smoothingTimeConstant: 0.3 });
     core.setBandRanges({ bass: { from: 0, to: 0.02 }, mid: { from: 0.02, to: 0.2 } });
-    await new Promise((resolve) => setTimeout(resolve, 300));
     const frame = core.snapshot();
     return {
       sampleRate,
       playing: core.getState().isPlaying,
       fft: frame.fft?.length,
       waveform: frame.waveform?.length,
-      heard: frame.fft?.some((value) => value > 0),
       config: core.getAnalyserConfig('music'),
       bass: core.getBandRanges().bass,
     };
@@ -76,10 +88,16 @@ test('changes a real analyser live without interrupting playback', async ({ page
     playing: true,
     fft: 1024,
     waveform: 2048,
-    heard: true,
     config: { fftSize: 2048, smoothingTimeConstant: 0.3 },
     bass: { from: 0, to: 0.02 },
   });
+  await expect.poll(hasSignal).toBe(true);
+  // Both bounds cross the old range. Native setters validate one at a time.
+  await page.evaluate(() => window.audioTest.core.setAnalyserConfig('music', { minDecibels: 0, maxDecibels: 10 }));
+  await expect.poll(hasSignal).toBe(false);
+  await page.evaluate(() => window.audioTest.core.setAnalyserConfig('music', { minDecibels: -90, maxDecibels: -20 }));
+  await expect.poll(hasSignal).toBe(true);
+  expect(await page.evaluate(() => window.audioTest.core.getState().isPlaying)).toBe(true);
   await page.getByRole('button', { name: 'Destroy core' }).click();
 });
 
