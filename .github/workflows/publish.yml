@@ -52,6 +52,9 @@ jobs:
 
       - run: npx playwright install --with-deps chromium firefox webkit
 
+      - name: Provide a virtual audio output for Firefox
+        run: bash scripts/ci-audio.sh
+
       - run: npm test
 
       - run: npx tsc --noEmit
