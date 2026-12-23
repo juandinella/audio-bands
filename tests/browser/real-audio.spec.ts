@@ -115,17 +115,30 @@ test('default bands put real tones in bass, mid and high by frequency', async ({
       const url = tone(frequency);
       await core.load(url);
       await core.play();
-      // Read every frame, as a render loop does: smoothing only advances on reads.
-      const until = performance.now() + 500;
-      while (performance.now() < until) {
-        core.getBands();
-        await new Promise((resolve) => requestAnimationFrame(resolve));
+      try {
+        // Playback can start while the analyser still contains the previous tone.
+        // Wait for the FFT peak independently of the band assignment under test.
+        const binHz = core.getSampleRate()! / core.getAnalyserConfig().fftSize;
+        const until = performance.now() + 5000;
+        let consecutive = 0;
+        let peak = 0;
+        while (performance.now() < until) {
+          await new Promise(requestAnimationFrame);
+          const { fft, bands: { bass, mid, high } } = core.snapshot();
+          if (!fft) throw new Error('Missing FFT');
+          peak = fft.indexOf(Math.max(...fft)) * binHz;
+          consecutive = Math.abs(peak - frequency) <= 2 * binHz && peak > 0 ? consecutive + 1 : 0;
+          // With default smoothing, 0.7 ** 34 is below the -100 dB floor.
+          if (consecutive < 34) continue;
+          const bands = { bass, mid, high };
+          result[frequency] = (Object.keys(bands) as (keyof typeof bands)[])
+            .reduce((a, b) => (bands[a] >= bands[b] ? a : b));
+          break;
+        }
+        if (!result[frequency]) throw new Error(`Expected ${frequency} Hz, last FFT peak: ${peak} Hz`);
+      } finally {
+        URL.revokeObjectURL(url);
       }
-      const { bass, mid, high } = core.getBands();
-      const bands = { bass, mid, high };
-      result[frequency] = (Object.keys(bands) as (keyof typeof bands)[])
-        .reduce((a, b) => (bands[a] >= bands[b] ? a : b));
-      URL.revokeObjectURL(url);
     }
     return result;
   });
