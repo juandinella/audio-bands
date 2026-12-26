@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AudioBands } from '../../../dist/index.js';
 import { useAudioBands } from '../../../dist/react-entry.js';
@@ -10,7 +10,9 @@ declare global {
       core: AudioBands;
       contexts: AudioContext[];
       streams: MediaStream[];
+      AudioBands: typeof AudioBands;
       hook: UseAudioBandsReturn | null;
+      player: { element: HTMLAudioElement; hook: UseAudioBandsReturn } | null;
       loaded: boolean;
       tone: (frequency: number) => string;
     };
@@ -62,7 +64,7 @@ function toneUrl(frequency = 440) {
 
 const core = new AudioBands();
 core.setLoop(true);
-window.audioTest = { core, contexts, streams, hook: null, loaded: false, tone: toneUrl };
+window.audioTest = { AudioBands, core, contexts, streams, hook: null, player: null, loaded: false, tone: toneUrl };
 const url = toneUrl();
 const loading = core.load(url).then(() => { window.audioTest.loaded = true; });
 window.addEventListener('pagehide', () => {
@@ -85,7 +87,22 @@ function Mic({ fftSize }: { fftSize: number }) {
   );
 }
 
+// The application renders and controls this element. The hook only listens.
+function Player() {
+  const hook = useAudioBands();
+  const { connect, disconnect } = hook;
+  const element = useRef<HTMLAudioElement>(null);
+  const [src] = useState(() => toneUrl());
+  useEffect(() => {
+    window.audioTest.player = { element: element.current!, hook };
+    void connect(element.current!);
+    return disconnect;
+  }, [connect, disconnect]);
+  return <audio ref={element} src={src} loop controls />;
+}
+
 function App() {
+  const [player, setPlayer] = useState(false);
   const [fftSize, setFftSize] = useState(256);
   const [mounted, setMounted] = useState(true);
   const [error, setError] = useState('');
@@ -97,6 +114,8 @@ function App() {
       <button onClick={() => core.destroy()}>Destroy core</button>
       <button onClick={() => setFftSize(512)}>Reconfigure microphone</button>
       <button onClick={() => setMounted(false)}>Unmount microphone</button>
+      <button onClick={() => setPlayer(!player)}>Toggle player</button>
+      {player && <Player />}
       <output data-testid="core-error">{error}</output>
       {mounted && <Mic fftSize={fftSize} />}
     </>

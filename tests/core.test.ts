@@ -37,6 +37,8 @@ class MockAnalyser {
 }
 
 class MockSourceNode {
+  constructor(readonly context: unknown = null) {}
+
   connect = vi.fn();
   disconnect = vi.fn();
 }
@@ -52,9 +54,13 @@ class MockMediaStream {
   getTracks(): MediaStreamTrack[] {
     return this.tracks as unknown as MediaStreamTrack[];
   }
+
+  getAudioTracks(): MediaStreamTrack[] {
+    return this.getTracks();
+  }
 }
 
-class MockAudioContext {
+class MockAudioContext extends EventTarget {
   static instances: MockAudioContext[] = [];
 
   destination = {};
@@ -65,6 +71,7 @@ class MockAudioContext {
   resume = vi.fn(async () => { this.state = 'running'; });
 
   constructor() {
+    super();
     MockAudioContext.instances.push(this);
   }
 
@@ -75,11 +82,11 @@ class MockAudioContext {
   }
 
   createMediaElementSource(): MediaElementAudioSourceNode {
-    return new MockSourceNode() as unknown as MediaElementAudioSourceNode;
+    return new MockSourceNode(this) as unknown as MediaElementAudioSourceNode;
   }
 
   createMediaStreamSource(): MediaStreamAudioSourceNode {
-    return new MockSourceNode() as unknown as MediaStreamAudioSourceNode;
+    return new MockSourceNode(this) as unknown as MediaStreamAudioSourceNode;
   }
 }
 

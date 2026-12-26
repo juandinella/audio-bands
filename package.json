@@ -55,7 +55,7 @@
     "build": "tsup",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json",
-    "test": "npm run build && vitest run tests/package.test.ts tests/core.test.ts tests/react.test.ts",
+    "test": "npm run build && vitest run tests/package.test.ts tests/core.test.ts tests/react.test.ts tests/external.test.ts",
     "test:browser": "npm run build && playwright test",
     "test:browser:serve": "vite --config tests/browser/vite.config.ts --host 127.0.0.1 --port 4173",
     "test:release": "node scripts/release-check.mjs",

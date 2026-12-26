@@ -13,4 +13,5 @@ export type {
   Bands,
   ClassicBandRanges,
   CustomBandRanges,
+  ExternalAudioSource,
 } from './types';

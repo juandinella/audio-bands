@@ -11,6 +11,7 @@ import type {
   AudioSource,
   Bands,
   ClassicBandRanges,
+  ExternalAudioSource,
 } from './types';
 import type { AudioBandsError } from './errors';
 
@@ -34,16 +35,18 @@ export type UseAudioBandsReturn = {
   enableMic: () => Promise<void>;
   disableMic: () => void;
   toggleMic: () => Promise<void>;
+  connect: (source: ExternalAudioSource) => Promise<void>;
+  disconnect: () => void;
   snapshot: (source?: AudioSource) => AudioBandsSnapshot;
   getBands: (source?: AudioSource) => Bands;
   getCustomBands: (source?: AudioSource) => Record<string, number>;
   getFftData: (source?: AudioSource) => Uint8Array<ArrayBuffer> | null;
   getWaveform: (source?: AudioSource) => Uint8Array<ArrayBuffer> | null;
   setBandRanges: (ranges: ClassicBandRanges) => void;
-  getBandRanges: () => Required<ClassicBandRanges>;
+  getBandRanges: (source?: AudioSource) => Required<ClassicBandRanges>;
   setAnalyserConfig: (source: AudioSource, config: AudioAnalyserConfig) => void;
   getAnalyserConfig: (source?: AudioSource) => Required<AudioAnalyserConfig>;
-  getSampleRate: () => number | null;
+  getSampleRate: (source?: AudioSource) => number | null;
 };
 
 const INITIAL_STATE: AudioBandsState = {
@@ -74,6 +77,7 @@ function getStructuralOptionsKey(options: AudioBandsOptions): string {
   return stableStringify({
     music: options.music,
     mic: options.mic,
+    external: options.external,
     bandRanges: options.bandRanges,
     customBands: options.customBands,
   });
@@ -226,6 +230,11 @@ export function useAudioBands(options: AudioBandsOptions = {}): UseAudioBandsRet
     }
   }, []);
 
+  const connect = useCallback(async (source: ExternalAudioSource) => {
+    await getOrCreateInstance().connect(source);
+  }, []);
+  const disconnect = useCallback(() => getOrCreateInstance().disconnect(), []);
+
   const snapshot = useCallback((source?: AudioSource) => {
     return getOrCreateInstance().snapshot(source);
   }, []);
@@ -250,8 +259,8 @@ export function useAudioBands(options: AudioBandsOptions = {}): UseAudioBandsRet
     getOrCreateInstance().setBandRanges(ranges);
   }, []);
 
-  const getBandRanges = useCallback(() => {
-    return getOrCreateInstance().getBandRanges();
+  const getBandRanges = useCallback((source?: AudioSource) => {
+    return getOrCreateInstance().getBandRanges(source);
   }, []);
 
   const setAnalyserConfig = useCallback((source: AudioSource, config: AudioAnalyserConfig) => {
@@ -262,8 +271,8 @@ export function useAudioBands(options: AudioBandsOptions = {}): UseAudioBandsRet
     return getOrCreateInstance().getAnalyserConfig(source);
   }, []);
 
-  const getSampleRate = useCallback(() => {
-    return getOrCreateInstance().getSampleRate();
+  const getSampleRate = useCallback((source?: AudioSource) => {
+    return getOrCreateInstance().getSampleRate(source);
   }, []);
 
   return {
@@ -286,6 +295,8 @@ export function useAudioBands(options: AudioBandsOptions = {}): UseAudioBandsRet
     enableMic,
     disableMic,
     toggleMic,
+    connect,
+    disconnect,
     snapshot,
     getBands,
     getCustomBands,

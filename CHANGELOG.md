@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 This changelog was reconstructed from release commits and tags for the early versions of the package.
 
+## Unreleased
+
+### Upgrading from 0.9.0
+
+Music and mic behave the same. `AudioSource` now includes `'external'`, `AudioBandsErrorKind` includes `'source'` and `AudioBandsErrorCode` includes `'source_error'`. Update exhaustive `switch` statements or `Record<AudioSource, …>` objects.
+
+### Added
+
+- `connect(source)` analyses audio your app already plays or captures: an `HTMLMediaElement`, a `MediaStream` or an `AudioNode` in its own context. Read it with the `'external'` source, alongside music and mic. The hook exposes it too.
+- `disconnect()` and `destroy()` remove only the analysis. Elements keep playing, stream tracks stay live, and your contexts and connections are left alone. The same source can be connected again without doubling its sound.
+- `connect()` rejects with `source_error` instead of muting cross-origin media without CORS or duplicating an element that already feeds another node. Before the browser allows audio, an element keeps its normal output and is connected on its next `play`.
+- The `external` option and `setAnalyserConfig('external', …)` configure its analyser. Defaults match music.
+- `getSampleRate(source)` and `getBandRanges(source)` accept a source, since an external context can run at a different sample rate.
+
+### Verification
+
+- Browser tests in Chromium, Firefox and WebKit measure the audio reaching the output before and after disconnecting, reconnecting and destroying. They do not cover Safari on a real iPhone or iPad.
+
 ## 0.9.0 - 2026-12-23
 
 ### Upgrading from 0.8.0

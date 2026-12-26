@@ -16,14 +16,18 @@ export type AudioBandsSnapshot = {
   waveform: Uint8Array<ArrayBuffer> | null;
 };
 
-export type AudioSource = 'music' | 'mic';
+export type AudioSource = 'music' | 'mic' | 'external';
 
-export type AudioBandsErrorKind = 'load' | 'playback' | 'mic' | 'lifecycle' | 'config';
+/** Audio the application owns. Audio Bands reads it and never stops, closes or reroutes it on release. */
+export type ExternalAudioSource = HTMLMediaElement | MediaStream | AudioNode;
+
+export type AudioBandsErrorKind = 'load' | 'playback' | 'mic' | 'source' | 'lifecycle' | 'config';
 
 export type AudioBandsErrorCode =
   | 'load_error'
   | 'playback_error'
   | 'mic_error'
+  | 'source_error'
   | 'destroyed'
   | 'unsupported_audio_context'
   | 'invalid_config';
@@ -74,6 +78,7 @@ export type AudioBandsCallbacks = {
 export type AudioBandsOptions = AudioBandsCallbacks & {
   music?: AudioAnalyserConfig;
   mic?: AudioAnalyserConfig;
+  external?: AudioAnalyserConfig;
   bandRanges?: ClassicBandRanges;
   customBands?: CustomBandRanges;
 };

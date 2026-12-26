@@ -12,7 +12,10 @@ export const test = base.extend({
           const silent = this.createGain();
           silent.gain.value = 0;
           silent.connect(this.destination);
-          Object.defineProperty(this, 'destination', { value: silent });
+          // Tests can tap ctx.destination to measure what the user would hear.
+          const output = this.createGain();
+          output.connect(silent);
+          Object.defineProperty(this, 'destination', { value: output });
         }
       };
     });
