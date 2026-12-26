@@ -1,4 +1,6 @@
+import { createAudioContext, resumeIfNeeded, whenRunning } from './context';
 import { AudioBandsError } from './errors';
+import { captureElement, isMediaElement, isMediaStream, prepareElement } from './external';
 import type {
   AudioAnalyserConfig,
   AudioBandsOptions,
@@ -9,6 +11,7 @@ import type {
   Bands,
   ClassicBandRanges,
   CustomBandRanges,
+  ExternalAudioSource,
 } from './types';
 
 const DEFAULT_MUSIC_ANALYSER: Required<AudioAnalyserConfig> = {
@@ -57,11 +60,6 @@ function avg(arr: Uint8Array<ArrayBuffer>, from: number, to: number): number {
 
 function isPowerOfTwo(value: number): boolean {
   return (value & (value - 1)) === 0;
-}
-
-function resumeIfNeeded(ctx: AudioContext) {
-  // WebKit can start in "interrupted" even before the first user gesture.
-  if (ctx.state === 'suspended' || ctx.state === 'interrupted') return ctx.resume();
 }
 
 function normalizeAnalyserConfig(
@@ -184,12 +182,23 @@ function getRangeValue(data: Uint8Array<ArrayBuffer>, range: BandRange): number 
   return avg(data, from, to) / 255;
 }
 
-function fillFrequencyData(
-  analyser: AnalyserNode,
-  data: Uint8Array<ArrayBuffer>,
-): Uint8Array<ArrayBuffer> {
-  analyser.getByteFrequencyData(data);
-  return data;
+/** An analyser and the buffers its reads reuse. */
+type Tap = {
+  analyser: AnalyserNode;
+  fft: Uint8Array<ArrayBuffer>;
+  waveform: Uint8Array<ArrayBuffer>;
+};
+
+function createBuffers({ frequencyBinCount, fftSize }: AnalyserNode): Omit<Tap, 'analyser'> {
+  return { fft: new Uint8Array(frequencyBinCount), waveform: new Uint8Array(fftSize) };
+}
+
+function createTap(ctx: BaseAudioContext, config: Required<AudioAnalyserConfig>): Tap {
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = config.fftSize;
+  analyser.smoothingTimeConstant = config.smoothingTimeConstant;
+  applyDecibels(analyser, config);
+  return { analyser, ...createBuffers(analyser) };
 }
 
 function computeBands(
@@ -227,8 +236,8 @@ function cloneState(state: AudioBandsState): AudioBandsState {
  */
 export class AudioBands {
   private options: AudioBandsOptions;
-  private musicConfig: Required<AudioAnalyserConfig>;
-  private micConfig: Required<AudioAnalyserConfig>;
+  private readonly configs: Record<AudioSource, Required<AudioAnalyserConfig>>;
+  private readonly taps: Partial<Record<AudioSource, Tap>> = {};
   private classicRanges: ClassicRanges;
   private resolvedRanges: { sampleRate: number; ranges: Record<ClassicBand, BandRange> } | null =
     null;
@@ -244,12 +253,6 @@ export class AudioBands {
   };
 
   private ctx: AudioContext | null = null;
-  private musicAnalyser: AnalyserNode | null = null;
-  private musicData: Uint8Array<ArrayBuffer> | null = null;
-  private musicWaveformData: Uint8Array<ArrayBuffer> | null = null;
-  private micAnalyser: AnalyserNode | null = null;
-  private micData: Uint8Array<ArrayBuffer> | null = null;
-  private micWaveformData: Uint8Array<ArrayBuffer> | null = null;
   private audioEl: HTMLAudioElement | null = null;
   private musicSource: MediaElementAudioSourceNode | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
@@ -257,6 +260,8 @@ export class AudioBands {
   private pendingMic: Promise<void> | null = null;
   private micRequestId = 0;
   private playRequestId = 0;
+  private externalNode: AudioNode | null = null;
+  private pendingConnect: AbortController | null = null;
   private musicEventCleanup: (() => void) | null = null;
   private pendingLoadCleanup: (() => void) | null = null;
   private pendingLoadReject: ((error: AudioBandsError) => void) | null = null;
@@ -265,8 +270,11 @@ export class AudioBands {
 
   constructor(options: AudioBandsOptions = {}) {
     this.options = options;
-    this.musicConfig = normalizeAnalyserConfig(options.music, DEFAULT_MUSIC_ANALYSER);
-    this.micConfig = normalizeAnalyserConfig(options.mic, DEFAULT_MIC_ANALYSER);
+    this.configs = {
+      music: normalizeAnalyserConfig(options.music, DEFAULT_MUSIC_ANALYSER),
+      mic: normalizeAnalyserConfig(options.mic, DEFAULT_MIC_ANALYSER),
+      external: normalizeAnalyserConfig(options.external, DEFAULT_MUSIC_ANALYSER),
+    };
     this.classicRanges = normalizeClassicRanges(options.bandRanges);
     this.customBandRanges = normalizeCustomBands(options.customBands);
   }
@@ -286,15 +294,15 @@ export class AudioBands {
 
   /**
    * Returns a copy of the current ranges. Bands on their default range are
-   * resolved against the context's sample rate, or 48 kHz before one exists.
+   * resolved against the source's sample rate, or 48 kHz before it exists.
    */
-  getBandRanges(): Required<ClassicBandRanges> {
-    const { bass, mid, high } = this.currentRanges();
+  getBandRanges(source: AudioSource = 'music'): Required<ClassicBandRanges> {
+    const { bass, mid, high } = this.currentRanges(source);
     return { bass: { ...bass }, mid: { ...mid }, high: { ...high } };
   }
 
-  private currentRanges(): Record<ClassicBand, BandRange> {
-    const sampleRate = this.ctx?.sampleRate ?? ASSUMED_SAMPLE_RATE;
+  private currentRanges(source: AudioSource): Record<ClassicBand, BandRange> {
+    const sampleRate = this.getSampleRate(source) ?? ASSUMED_SAMPLE_RATE;
     if (this.resolvedRanges?.sampleRate !== sampleRate) {
       this.resolvedRanges = {
         sampleRate,
@@ -311,37 +319,96 @@ export class AudioBands {
    * return.
    */
   setAnalyserConfig(source: AudioSource, config: AudioAnalyserConfig): void {
-    const mic = source === 'mic';
-    const next = normalizeAnalyserConfig(config, mic ? this.micConfig : this.musicConfig);
-    const analyser = mic ? this.micAnalyser : this.musicAnalyser;
-    if (analyser) applyDecibels(analyser, next);
-    if (mic) this.micConfig = next;
-    else this.musicConfig = next;
+    const next = normalizeAnalyserConfig(config, this.configs[source]);
+    const tap = this.taps[source];
+    if (tap) applyDecibels(tap.analyser, next);
+    this.configs[source] = next;
 
-    if (!analyser) return;
+    if (!tap) return;
 
-    analyser.smoothingTimeConstant = next.smoothingTimeConstant;
-    if (analyser.fftSize === next.fftSize) return;
+    tap.analyser.smoothingTimeConstant = next.smoothingTimeConstant;
+    if (tap.analyser.fftSize === next.fftSize) return;
 
-    analyser.fftSize = next.fftSize;
-    const frequency = new Uint8Array(analyser.frequencyBinCount) as Uint8Array<ArrayBuffer>;
-    const waveform = new Uint8Array(analyser.fftSize) as Uint8Array<ArrayBuffer>;
-    if (mic) {
-      this.micData = frequency;
-      this.micWaveformData = waveform;
-    } else {
-      this.musicData = frequency;
-      this.musicWaveformData = waveform;
-    }
+    tap.analyser.fftSize = next.fftSize;
+    Object.assign(tap, createBuffers(tap.analyser));
   }
 
   getAnalyserConfig(source: AudioSource = 'music'): Required<AudioAnalyserConfig> {
-    return { ...(source === 'mic' ? this.micConfig : this.musicConfig) };
+    return { ...this.configs[source] };
   }
 
-  /** The `AudioContext` sample rate, or `null` before the first `load()` or `enableMic()`. */
-  getSampleRate(): number | null {
-    return this.ctx?.sampleRate ?? null;
+  /**
+   * The sample rate of the source's context, or `null` before it exists. An
+   * external source can run at a different rate than music and mic.
+   */
+  getSampleRate(source: AudioSource = 'music'): number | null {
+    const ctx = source === 'external' ? this.externalNode?.context : this.ctx;
+    return ctx?.sampleRate ?? null;
+  }
+
+  /**
+   * Analyse audio the application already plays or captures. Read it with the
+   * `'external'` source. Connecting another source replaces the current one once
+   * the new one is ready.
+   *
+   * Resolves when analysis is live, which for elements and streams needs a
+   * context the browser lets run. Until then an element keeps its normal output.
+   * A call cancelled by `disconnect()`, `destroy()` or a newer `connect()`
+   * resolves without connecting.
+   */
+  async connect(source: ExternalAudioSource): Promise<void> {
+    this.assertAlive();
+    this.pendingConnect?.abort();
+    const request = new AbortController();
+    this.pendingConnect = request;
+
+    try {
+      let node: AudioNode;
+      if (isMediaElement(source)) {
+        await whenRunning(prepareElement(source), request.signal, source);
+        if (request.signal.aborted) return;
+        node = captureElement(source);
+      } else if (isMediaStream(source)) {
+        const ctx = this.ensureCtx();
+        await whenRunning(ctx, request.signal);
+        if (request.signal.aborted) return;
+        node = ctx.createMediaStreamSource(source);
+      } else {
+        // The application owns this context, including when it runs.
+        node = source;
+      }
+
+      const tap = createTap(node.context, this.configs.external);
+      node.connect(tap.analyser);
+      this.releaseExternal();
+      this.externalNode = node;
+      this.taps.external = tap;
+    } catch (error) {
+      if (request.signal.aborted) return;
+      throw error instanceof AudioBandsError
+        ? error
+        : new AudioBandsError('source', 'source_error', 'Failed to connect the audio source', error);
+    } finally {
+      if (this.pendingConnect === request) this.pendingConnect = null;
+    }
+  }
+
+  /** Stop analysing the external source. Its playback or capture continues. */
+  disconnect(): void {
+    this.pendingConnect?.abort();
+    this.pendingConnect = null;
+    this.releaseExternal();
+  }
+
+  private releaseExternal(): void {
+    try {
+      // Remove only our edge. The node's other connections belong to the application.
+      if (this.taps.external) this.externalNode?.disconnect(this.taps.external.analyser);
+    } catch {
+      /* the application already disconnected it */
+    }
+    this.externalNode = null;
+    delete this.taps.external;
   }
 
   getCustomBands(source: AudioSource = 'music'): Record<string, number> {
@@ -370,7 +437,7 @@ export class AudioBands {
     this.setState({ hasTrack: false, loadError: null, playbackError: null });
 
     const source = ctx.createMediaElementSource(audio);
-    source.connect(this.musicAnalyser!);
+    source.connect(this.taps.music!.analyser);
     this.musicSource = source;
 
     await new Promise<void>((resolve, reject) => {
@@ -529,18 +596,12 @@ export class AudioBands {
 
       if (requestId !== this.micRequestId || this.destroyed) return;
 
-      const analyser = this.createAnalyser(ctx, this.micConfig);
-      this.micAnalyser = analyser;
-      this.micData = new Uint8Array(
-        analyser.frequencyBinCount,
-      ) as Uint8Array<ArrayBuffer>;
-      this.micWaveformData = new Uint8Array(
-        analyser.fftSize,
-      ) as Uint8Array<ArrayBuffer>;
+      const tap = createTap(ctx, this.configs.mic);
+      this.taps.mic = tap;
 
       const source = ctx.createMediaStreamSource(stream);
       this.micSource = source;
-      source.connect(analyser);
+      source.connect(tap.analyser);
 
       this.setState({ micActive: true, micError: null });
       this.options.onMicStart?.();
@@ -565,15 +626,13 @@ export class AudioBands {
 
     try {
       this.micSource?.disconnect();
-      this.micAnalyser?.disconnect();
+      this.taps.mic?.analyser.disconnect();
     } catch {
       /* already disconnected */
     }
 
     this.micSource = null;
-    this.micAnalyser = null;
-    this.micData = null;
-    this.micWaveformData = null;
+    delete this.taps.mic;
     this.setState({ micActive: false });
 
     if (hadMic) this.options.onMicStop?.();
@@ -582,7 +641,7 @@ export class AudioBands {
   getBands(source: AudioSource = 'music'): Bands {
     const data = this.readFrequencyData(source);
     if (!data) return { ...ZERO };
-    return computeBands(data, this.currentRanges());
+    return computeBands(data, this.currentRanges(source));
   }
 
   getFftData(source: AudioSource = 'music'): Uint8Array<ArrayBuffer> | null {
@@ -598,7 +657,7 @@ export class AudioBands {
     const waveform = this.readWaveformData(source);
 
     return {
-      bands: fft ? computeBands(fft, this.currentRanges()) : { ...ZERO },
+      bands: fft ? computeBands(fft, this.currentRanges(source)) : { ...ZERO },
       customBands: fft
         ? computeCustomBands(fft, this.customBandRanges)
         : computeCustomBands(new Uint8Array(1) as Uint8Array<ArrayBuffer>, this.customBandRanges),
@@ -613,38 +672,29 @@ export class AudioBands {
     this.destroyed = true;
     this.teardownMusic();
     this.disableMic();
+    this.disconnect();
     void this.ctx?.close();
     this.ctx = null;
-    this.musicAnalyser = null;
-    this.musicData = null;
-    this.musicWaveformData = null;
+    delete this.taps.music;
     this.setState({ isPlaying: false, micActive: false, hasTrack: false });
     this.options = {};
   }
 
   private readFrequencyData(source: AudioSource): Uint8Array<ArrayBuffer> | null {
-    if (source === 'mic') {
-      if (!this.micAnalyser || !this.micData) return null;
-      return fillFrequencyData(this.micAnalyser, this.micData);
-    }
-
-    if (!this.musicAnalyser || !this.musicData) return null;
-    return fillFrequencyData(this.musicAnalyser, this.musicData);
+    const tap = this.taps[source];
+    if (!tap) return null;
+    tap.analyser.getByteFrequencyData(tap.fft);
+    return tap.fft;
   }
 
   private readWaveformData(source: AudioSource): Uint8Array<ArrayBuffer> | null {
-    if (source === 'mic') {
-      if (!this.micAnalyser || !this.micWaveformData) return null;
-      this.micAnalyser.getByteTimeDomainData(this.micWaveformData);
-      return this.micWaveformData;
-    }
-
-    if (!this.musicAnalyser || !this.musicWaveformData) return null;
-    this.musicAnalyser.getByteTimeDomainData(this.musicWaveformData);
-    return this.musicWaveformData;
+    const tap = this.taps[source];
+    if (!tap) return null;
+    tap.analyser.getByteTimeDomainData(tap.waveform);
+    return tap.waveform;
   }
 
-  private ensureCtx(): AudioContext {
+  private assertAlive(): void {
     if (this.destroyed) {
       throw new AudioBandsError(
         'lifecycle',
@@ -652,47 +702,19 @@ export class AudioBands {
         'This AudioBands instance was destroyed',
       );
     }
-
-    if (this.ctx) return this.ctx;
-
-    const Ctx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext })
-        .webkitAudioContext;
-
-    if (!Ctx) {
-      throw new AudioBandsError(
-        'lifecycle',
-        'unsupported_audio_context',
-        'AudioContext is not supported in this environment',
-      );
-    }
-
-    const ctx = new Ctx();
-    const analyser = this.createAnalyser(ctx, this.musicConfig);
-    analyser.connect(ctx.destination);
-
-    this.ctx = ctx;
-    this.musicAnalyser = analyser;
-    this.musicData = new Uint8Array(
-      analyser.frequencyBinCount,
-    ) as Uint8Array<ArrayBuffer>;
-    this.musicWaveformData = new Uint8Array(
-      analyser.fftSize,
-    ) as Uint8Array<ArrayBuffer>;
-
-    return ctx;
   }
 
-  private createAnalyser(
-    ctx: AudioContext,
-    config: Required<AudioAnalyserConfig>,
-  ): AnalyserNode {
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = config.fftSize;
-    analyser.smoothingTimeConstant = config.smoothingTimeConstant;
-    applyDecibels(analyser, config);
-    return analyser;
+  private ensureCtx(): AudioContext {
+    this.assertAlive();
+    if (this.ctx) return this.ctx;
+
+    const ctx = createAudioContext();
+    const tap = createTap(ctx, this.configs.music);
+    tap.analyser.connect(ctx.destination);
+
+    this.ctx = ctx;
+    this.taps.music = tap;
+    return ctx;
   }
 
   private handleError(
@@ -818,9 +840,9 @@ export class AudioBands {
     }
 
     this.musicSource = null;
-    this.musicWaveformData = this.musicAnalyser
-      ? new Uint8Array(this.musicAnalyser.fftSize) as Uint8Array<ArrayBuffer>
-      : null;
+    if (this.taps.music) {
+      this.taps.music.waveform = new Uint8Array(this.taps.music.analyser.fftSize);
+    }
     this.setState({
       isPlaying: false,
       hasTrack: false,

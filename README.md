@@ -1,6 +1,6 @@
 # audio-bands
 
-**Audio in. Numbers out.** Read bass, mid and high levels from a song or microphone in the browser. One `snapshot()` gives you the levels, your own named bands, the FFT bins and the waveform for the same frame. You choose what to draw.
+**Audio in. Numbers out.** Read bass, mid and high levels from a song, a microphone or audio your app already plays in the browser. One `snapshot()` gives you the levels, your own named bands, the FFT bins and the waveform for the same frame. You choose what to draw.
 
 [Try the AB-1](https://audio-bands.juandinella.com/) · [Documentation](https://audio-bands.juandinella.com/docs/) · [Live examples](https://audio-bands.juandinella.com/examples/) · [npm](https://www.npmjs.com/package/@juandinella/audio-bands) · [Changelog](https://github.com/juandinella/audio-bands/blob/main/CHANGELOG.md)
 
@@ -134,6 +134,52 @@ In vanilla JS, call `audio.enableMic()` from a user gesture, catch its rejection
 
 Music and microphone have separate analysers. The microphone never feeds the speakers. If the browser ends an active track, `micActive` goes back to `false` and `onMicStop` runs once. You can call `enableMic()` again.
 
+## Audio your app already has
+
+If your app has its own player, call or synth, pass that audio to `connect()` and read the `'external'` source. Your app keeps control of playback and capture.
+
+```js
+const player = document.querySelector('audio');
+const audio = new AudioBands();
+
+playButton.onclick = async () => {
+  await Promise.all([player.play(), audio.connect(player)]);
+  draw(); // reads audio.snapshot('external') in your loop
+};
+
+// Later: the visualizer goes away and the player keeps going.
+audio.destroy();
+```
+
+| Source | What Audio Bands does | What stays yours |
+| --- | --- | --- |
+| `<audio>` or `<video>` element | Routes it through a shared audio context, once per element | Playback, volume and the element itself |
+| `MediaStream` | Reads its first audio track. It is not played through the speakers. | The tracks. They are never stopped. |
+| `AudioNode` | Adds one connection to an analyser in the node's own context | The context and every other connection |
+
+`disconnect()` stops the analysis. `destroy()` does too. You can connect the same source again, from the same instance or a new one, without doubling the sound. Connecting a different source replaces the current one once the new one is ready. If it fails, the current one stays.
+
+The promise resolves when readings are live. For elements and streams the browser may first ask for a user gesture, so call `connect()` from a click or tap. An element connected earlier keeps its normal output and is connected on its next `play`. A call cancelled by `disconnect()`, `destroy()` or a newer `connect()` resolves without connecting. For an `AudioNode`, resuming the context is up to your app.
+
+In React, connect in an effect:
+
+```jsx
+const { connect, disconnect, getBands } = useAudioBands();
+
+useEffect(() => {
+  connect(player.current).catch(console.error);
+  return disconnect;
+}, [connect, disconnect]);
+```
+
+`connect()` rejects with code `source_error`, and leaves the audio alone, in these cases:
+
+- **The element already feeds a `MediaElementAudioSourceNode`.** Web Audio allows one per element. Pass that node instead.
+- **The media comes from another origin and the element has no `crossorigin` attribute.** Web Audio would mute it. Add the attribute and allow CORS on the server. If you change `src` after connecting, the new media needs CORS too.
+- **The stream has no audio track.** If you swap a stream's track later, call `connect()` again.
+
+Connecting an element is permanent for the browser: its sound keeps going through the shared context after `disconnect()`, so your app can no longer create its own source node for it. If your app needs one, or picks an output device with `setSinkId()`, create the node yourself and pass it.
+
 ## Adjusting the analysis
 
 Both `new AudioBands(options)` and `useAudioBands(options)` accept the same settings:
@@ -149,7 +195,7 @@ const audio = new AudioBands({
 audio.setAnalyserConfig('music', { maxDecibels: -20 });
 ```
 
-| Setting | Music | Mic | Valid values |
+| Setting | Music, external | Mic | Valid values |
 | --- | ---: | ---: | --- |
 | `fftSize` | 1024 | 1024 | Power of two, 32–32768 |
 | `smoothingTimeConstant` | 0.7 | 0.8 | 0–1. Higher values follow changes more slowly. |
@@ -168,7 +214,7 @@ audio.setBandRanges({
 });
 ```
 
-Live setters keep omitted fields. Invalid settings throw `AudioBandsError` with code `invalid_config` and leave the previous settings in place. Changing `fftSize` replaces both buffers. Changing `music`, `mic`, `bandRanges` or `customBands` in the hook options recreates the instance and stops playback. Use the setters for live controls.
+Live setters keep omitted fields. Invalid settings throw `AudioBandsError` with code `invalid_config` and leave the previous settings in place. Changing `fftSize` replaces both buffers. Changing `music`, `mic`, `external`, `bandRanges` or `customBands` in the hook options recreates the instance, which stops its playback and drops the external connection. Use the setters for live controls.
 
 ## API reference
 
@@ -179,18 +225,19 @@ Live setters keep omitted fields. Invalid settings throw `AudioBandsError` with 
 | `pause()`, `seek(seconds)`, `setLoop(boolean)` | Pause, seek or set looping for current and future tracks |
 | `getDuration()`, `getCurrentTime()` | Seconds, or `null` when unavailable |
 | `enableMic()`, `disableMic()` | Request access (`Promise<void>`) or stop capture synchronously |
+| `connect(source)`, `disconnect()` | Start (`Promise<void>`) or stop analysing an element, stream or node your app owns |
 | `snapshot(source?)` | One frequency read and one waveform read for the frame |
 | `getBands(source?)`, `getCustomBands(source?)` | Read just the standard or named bands |
 | `getFftData(source?)`, `getWaveform(source?)` | Read just the frequency or time-domain buffer |
-| `setBandRanges(ranges)`, `getBandRanges()` | Update or read the three ranges as fractions. Defaults assume 48 kHz until the context exists. |
+| `setBandRanges(ranges)`, `getBandRanges(source?)` | Update or read the three ranges as fractions. Defaults follow the source's sample rate, or 48 kHz until it exists. |
 | `setAnalyserConfig(source, settings)`, `getAnalyserConfig(source?)` | Update or read FFT size, smoothing and dB limits |
-| `getSampleRate()` | Hz, or `null` before the first load or mic request |
+| `getSampleRate(source?)` | Hz, or `null` before the first load, mic request or connection |
 | `getState()` | `isPlaying`, `hasTrack`, `micActive`, `loadError`, `playbackError`, `micError` |
-| `destroy()` | Release the track, stop the microphone and close the audio context |
+| `destroy()` | Release the track, stop the microphone, disconnect the external source and close the instance's own context |
 
-`source` is `'music'` (default) or `'mic'`. The hook exposes the track loader as `loadTrack()`. It returns `state` and each state field, adds `audioError` (any error) and `toggleMic()`, and calls `destroy()` on unmount. Your code owns its animation loop.
+`source` is `'music'` (default), `'mic'` or `'external'`. The hook exposes the track loader as `loadTrack()`. It returns `state` and each state field, adds `audioError` (any error) and `toggleMic()`, and calls `destroy()` on unmount. Your code owns its animation loop.
 
-Callbacks include `onStateChange(state)`, `onPlay`, `onPause`, `onMicStart`, `onMicStop`, `onError(error)`, `onLoadError(error)`, `onPlaybackError(error)` and `onMicError(error)`. Catch rejected promises even when using callbacks. A superseded `play()` can reject without updating `playbackError`, firing error callbacks or stopping a later play.
+Callbacks include `onStateChange(state)`, `onPlay`, `onPause`, `onMicStart`, `onMicStop`, `onError(error)`, `onLoadError(error)`, `onPlaybackError(error)` and `onMicError(error)`. `connect()` reports failures only through its promise. Catch rejected promises even when using callbacks. A superseded `play()` can reject without updating `playbackError`, firing error callbacks or stopping a later play.
 
 ## Compatibility
 

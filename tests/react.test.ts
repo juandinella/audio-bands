@@ -77,6 +77,10 @@ vi.mock('../src/core', () => {
     disableMic = vi.fn(() => {
       this.ensureNotDestroyed();
     });
+    connect = vi.fn(async () => {
+      this.ensureNotDestroyed();
+    });
+    disconnect = vi.fn();
     setLoop = vi.fn(() => {
       this.ensureNotDestroyed();
     });
@@ -153,6 +157,8 @@ const MockAudioBands = AudioBands as unknown as {
     load: ReturnType<typeof vi.fn>;
     enableMic: ReturnType<typeof vi.fn>;
     disableMic: ReturnType<typeof vi.fn>;
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
     play: ReturnType<typeof vi.fn>;
     togglePlayPause: ReturnType<typeof vi.fn>;
     setLoop: ReturnType<typeof vi.fn>;
@@ -239,6 +245,27 @@ describe('useAudioBands', () => {
     expect(current.disableMic).toHaveBeenCalledTimes(1);
     unmount();
     await expect(enableMic()).rejects.toMatchObject({ code: 'destroyed' });
+  });
+
+  it('forwards external sources to the current instance and recreates it when their settings change', async () => {
+    const { result, rerender, unmount } = renderHook(
+      ({ fftSize }) => useAudioBands({ external: { fftSize } }),
+      { initialProps: { fftSize: 256 } },
+    );
+    const { connect, disconnect } = result.current;
+    const previous = MockAudioBands.instances.at(-1)!;
+    rerender({ fftSize: 512 });
+    const current = MockAudioBands.instances.at(-1)!;
+    expect(current).not.toBe(previous);
+    expect(result.current.connect).toBe(connect);
+
+    const source = {} as MediaStream;
+    await connect(source);
+    disconnect();
+    expect(current.connect).toHaveBeenCalledExactlyOnceWith(source);
+    expect(current.disconnect).toHaveBeenCalledTimes(1);
+    unmount();
+    await expect(connect(source)).rejects.toMatchObject({ code: 'destroyed' });
   });
 
   it('uses the latest callback closures without recreating the instance', async () => {
