@@ -10,7 +10,7 @@ npm install @juandinella/audio-bands
 
 ## What it solves
 
-Read one frame of music or microphone data and draw it with your own renderer. The core has no runtime dependencies.
+Read one frame of music, microphone or application audio and draw it with your own renderer. The core has no runtime dependencies.
 
 ## Vanilla JS
 
@@ -61,6 +61,8 @@ const {
   enableMic,
   disableMic,
   toggleMic,
+  connect,
+  disconnect,
   snapshot,
   getBands,
   getCustomBands,
@@ -80,27 +82,45 @@ Read `snapshot()` inside a `useEffect` animation loop and cancel the RAF in its 
 
 Since 0.9.0 the hook exposes `enableMic()` and `disableMic()` alongside `toggleMic()`. Call `disableMic()` when switching away, even during a pending permission request. If the browser ends the active track, `micActive` returns to false and `onMicStop` runs once.
 
+## Audio the application already owns
+
+Since 0.10.0, `connect(source)` analyses an existing `HTMLMediaElement`, `MediaStream` or `AudioNode`. Read it with the `'external'` source.
+
+```js
+playButton.onclick = async () => {
+  await Promise.all([player.play(), audio.connect(player)]);
+};
+const frame = audio.snapshot('external'); // inside the animation loop
+audio.disconnect(); // the player keeps going
+```
+
+- `disconnect()` and `destroy()` remove only the analysis. They do not stop playback, end stream tracks or close the application's contexts
+- The promise resolves when readings are live. Call it from a user gesture; an element connected earlier is connected on its next `play`. The application resumes the context of an `AudioNode`
+- It rejects with code `source_error` if the element already feeds a `MediaElementAudioSourceNode` (pass that node instead), if cross-origin media has no `crossorigin` attribute, or if a stream has no audio track
+- After connecting an element, its sound keeps going through a shared context, so the application cannot create its own source node for it later
+
 ## Key API
 
 - `snapshot(source?)` — preferred analysis read; returns `{ bands, customBands, fft, waveform }` using one frequency read and one time-domain read
-- `getBands(source?)` — returns `{ bass, mid, high, overall }` for `'music'` (default) or `'mic'`
+- `getBands(source?)` — returns `{ bass, mid, high, overall }` for `'music'` (default), `'mic'` or `'external'`
 - `bass` / `mid` / `high` default to 0–250 Hz, 250–4000 Hz and 4000–16000 Hz at any sample rate (since 0.8); ranges you set are shares of the spectrum from 0 to Nyquist. `overall` is a simple UI-oriented weighted summary
 - `getCustomBands(source?)` — returns normalized values for configured custom bands
 - `getFftData(source?)` — returns raw `Uint8Array` with `fftSize / 2` frequency bins (512 by default, values 0–255)
-- `getWaveform(source?)` — returns time-domain waveform for `'music'` (default) or `'mic'` as `Uint8Array`
+- `getWaveform(source?)` — returns time-domain waveform for `'music'` (default), `'mic'` or `'external'` as `Uint8Array`
 - `enableMic()` / `disableMic()` — mic input, not connected to destination (no feedback)
+- `connect(source)` / `disconnect()` — analyse audio the application owns (since 0.10)
 - `load(url)` / `play()` / `pause()` — transport controls split from analyser setup
 - `setLoop(loop)` / `seek(seconds)` / `getDuration()` / `getCurrentTime()` — basic track transport helpers
 - `togglePlayPause()` is async and rejects if switching into playback fails
 - `setBandRanges(ranges)` / `setAnalyserConfig(source, config)` — change band ranges, `fftSize`, smoothing and decibel limits without stopping playback
 - Since 0.9.0 `music` and `mic` accept `minDecibels` and `maxDecibels` (defaults -100 and -30, finite with min < max). These scale FFT bytes and band levels only. Both appear in `getAnalyserConfig()`.
-- `getBandRanges()` / `getAnalyserConfig(source?)` / `getSampleRate()` — read the current settings; a range share × `getSampleRate() / 2` gives Hz (since 0.7)
+- `getBandRanges(source?)` / `getAnalyserConfig(source?)` / `getSampleRate(source?)` — read the current settings; a range share × `getSampleRate() / 2` gives Hz (since 0.7)
 - `getState()` — returns playback, mic, and error state
-- `destroy()` — closes AudioContext and stops mic stream
+- `destroy()` — closes the instance's AudioContext, stops the mic stream and disconnects the external source
 
 ## Notes
 
-- `AudioContext` is created lazily on first `load()` or `enableMic()` call
+- `AudioContext` is created lazily on first `load()`, `enableMic()` or `connect()` call
 - Call playback and microphone activation from a user gesture. They resume suspended or interrupted contexts but cannot bypass browser autoplay policy
 - Mic access requires HTTPS or localhost and user permission. Concurrent activations share a request; disabling or destroying stops late streams
 - Cross-origin tracks require CORS headers and are loaded anonymously

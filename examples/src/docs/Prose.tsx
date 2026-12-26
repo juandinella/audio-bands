@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import {
+  externalCode,
+  externalReactCode,
   framesCode,
   install,
   liveCode,
@@ -102,8 +104,8 @@ export function Prose() {
       <section id="start">
         <Heading id="start" />
         <p>
-          audio-bands is a browser audio analysis library. It turns a track or a microphone into numbers you can use in
-          any renderer. React is optional; Web Audio runs in the browser.
+          audio-bands is a browser audio analysis library. It turns a track, a microphone or audio your app already
+          plays into numbers you can use in any renderer. React is optional; Web Audio runs in the browser.
         </p>
         <Code label="Terminal">{install}</Code>
         <p>
@@ -142,8 +144,9 @@ export function Prose() {
           permission is still pending. If the browser grants access later, the library stops the stream immediately.
         </p>
         <p>
-          Changing the <code>music</code>, <code>mic</code>, <code>bandRanges</code> or <code>customBands</code> options
-          recreates the instance and stops playback. To adjust analysis while audio plays, keep options stable and use the{' '}
+          Changing the <code>music</code>, <code>mic</code>, <code>external</code>, <code>bandRanges</code> or{' '}
+          <code>customBands</code> options recreates the instance, which stops its playback and drops the external
+          connection. To adjust analysis while audio plays, keep options stable and use the{' '}
           <a href="#live">live settings</a>.
         </p>
       </section>
@@ -177,6 +180,32 @@ export function Prose() {
         </p>
       </section>
 
+      <section id="external">
+        <Heading id="external" />
+        <p>
+          <span className="d-since">New in 0.10</span> If your app has its own player, call or synth, pass that audio to{' '}
+          <code>connect()</code> and read the <code>'external'</code> source. It takes an <code>&lt;audio&gt;</code> or{' '}
+          <code>&lt;video&gt;</code> element, a <code>MediaStream</code> or an <code>AudioNode</code>.
+        </p>
+        <Code label="player.js">{externalCode}</Code>
+        <p>
+          Your app keeps control. <code>disconnect()</code> and <code>destroy()</code> remove only the analysis: elements
+          keep playing, stream tracks stay live and your audio contexts stay open. You can connect the same source again
+          without doubling its sound.
+        </p>
+        <p>
+          The promise resolves when readings are live. Call <code>connect()</code> from a click or tap, because the browser
+          may block audio until then. An element connected earlier keeps its normal output and is connected on its next{' '}
+          <code>play</code>. For an <code>AudioNode</code>, resuming the context is up to your app.
+        </p>
+        <Code label="In a React component">{externalReactCode}</Code>
+        <p>
+          Connecting an element is permanent for the browser. After <code>disconnect()</code> its sound still goes through
+          a shared audio context, so your app can no longer create its own source node for it. If you need one, or choose an
+          output device with <code>setSinkId()</code>, create the node yourself and pass it to <code>connect()</code>.
+        </p>
+      </section>
+
       <section id="live">
         <Heading id="live" />
         <p>
@@ -207,7 +236,7 @@ export function Prose() {
         <Heading id="api" />
         <p>
           Create an instance with <code>new AudioBands(options?)</code>. Reading methods take <code>'music'</code> (the
-          default) or <code>'mic'</code>. Async methods reject with an <code>AudioBandsError</code>; catch them even when
+          default), <code>'mic'</code> or <code>'external'</code>. Async methods reject with an <code>AudioBandsError</code>; catch them even when
           you use callbacks. An interrupted <code>play()</code> can reject without setting <code>playbackError</code>{' '}
           or pausing a newer play.
         </p>
