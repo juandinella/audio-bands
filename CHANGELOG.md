@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 This changelog was reconstructed from release commits and tags for the early versions of the package.
 
-## Unreleased
+## 0.10.0 - 2026-12-26
 
 ### Upgrading from 0.9.0
 

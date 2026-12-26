@@ -241,6 +241,7 @@ Callbacks include `onStateChange(state)`, `onPlay`, `onPause`, `onMicStart`, `on
 
 ## Compatibility
 
+- **Upgrading from 0.9.0 to 0.10.0:** music and mic behave the same. `AudioSource` adds `'external'`, and `AudioBandsError` adds kind `'source'` and code `'source_error'`. Update exhaustive TypeScript `switch` statements.
 - **Upgrading from 0.8.0 to 0.9.0:** the analyser defaults and `toggleMic()` stay the same. `getAnalyserConfig()` now includes both dB limits. Include them in exact object comparisons or `Required<AudioAnalyserConfig>` fixtures.
 - **Browser:** Web Audio runs on the client. Imports work during server rendering. Call `play()` and `enableMic()` from a user gesture. The browser decides which codecs it can decode.
 - **Remote tracks:** the audio server must allow anonymous CORS requests from your origin.

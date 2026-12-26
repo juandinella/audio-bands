@@ -1,7 +1,7 @@
 {
   "name": "@juandinella/audio-bands",
-  "version": "0.9.0",
-  "description": "Read frequency bands, FFT bins and waveforms from music or microphone input in the browser. Web Audio API with an optional React hook.",
+  "version": "0.10.0",
+  "description": "Read frequency bands, FFT bins and waveforms from music, a microphone or audio your app already plays in the browser. Web Audio API with an optional React hook.",
   "keywords": [
     "react",
     "hook",
